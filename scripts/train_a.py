@@ -14,6 +14,9 @@ head (model C) and the plain MLP baseline.
   --lambda-phys L (a0): physics in the loss instead of the architecture (Pred + Phys Reg in SkyJEPA): the MLP
                    predictions are also penalized, with weight L, when they violate the kinematics known for
                    any aircraft (attitude kinematics from p, q, r; vertical speed from Va, alpha, beta, attitude).
+  --lambda-pred L (jepa): hybrid JEPA, stage 1 loss = JEPA loss + L * state error of the decoder on the predicted
+                   latents, so that the trunk also learns what the states need (the command effects); stage 2
+                   then refits the decoder on the frozen trunk as usual.
   --input-noise S: noise augmentation: Gaussian noise of sigma * std (normalized units), sigma drawn uniformly
                    in [0, S] for each window, added to the past states (the H context steps) of every training
                    batch; the future states (targets) and the validation batches stay clean. Same noise model
@@ -201,6 +204,9 @@ def build_parser():
     ap.add_argument("--lambda-phys", type=float, default=0.0,
                     help="physics in the loss (a0 mode, MLP head): weight of the kinematic residuals of the "
                          "predicted states (attitude kinematics, vertical speed), like Pred + Phys Reg in SkyJEPA")
+    ap.add_argument("--lambda-pred", type=float, default=0.0,
+                    help="jepa: weight of the state prediction error (decoder on the predicted latents), added to "
+                         "the JEPA loss in stage 1 so that it also trains the trunk; 0 = pure JEPA")
     ap.add_argument("--input-noise", type=float, default=0.0,
                     help="noise augmentation: max std (normalized units) of the noise added to the past states")
     ap.add_argument("--obs", choices=OBS_KINDS, default="none",
@@ -247,6 +253,8 @@ def resolve(ap, a):
     a.head = "physics" if physics else "mlp"
     if a.target_priv and a.mode != "jepa":
         ap.error("--target-priv applies to the jepa mode only")
+    if a.lambda_pred and a.mode != "jepa":
+        ap.error("--lambda-pred applies to the jepa mode only")
     if physics and not a.prior:
         ap.error("--prior is required for the c_direct and c_jepa modes")
     a.prior_file, a.prior = a.prior, (json.load(open(a.prior)) if physics else None)
@@ -403,7 +411,7 @@ def main(argv=None):
     machine = ("threads", "device", "compile", "checkpoint_min", "max_skip_streak")
     later = dict(param_bound=0.0, action_history=0, target_window=0, action_encoder=0, act_channels="4,4,8",
                  obs="none", target_priv=0, train_frac=1.0,
-                 lambda_phys=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", mlp_hidden="50,50",
+                 lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", mlp_hidden="50,50",
                  context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0)
     key = json.dumps({k: v for k, v in vars(a).items() if k not in machine and later.get(k, object()) != v},
                      sort_keys=True, default=str)
@@ -428,7 +436,11 @@ def main(argv=None):
     if a.mode == "jepa":
         def loss1(step):
             T = T_at(step, a.steps1)
-            loss, _, parts = jepa_loss(*nxt(T, keep_clean=True))
+            seq, ac, clean = nxt(T, keep_clean=True)
+            loss, (z0, zp, U), parts = jepa_loss(seq, ac, clean)
+            if a.lambda_pred > 0:         # hybrid: the state error also reaches the encoder and the predictor
+                ls = state_err(model.head_states(z0, zp, U, seq, H, ac)[0], seq)
+                loss, parts = loss + a.lambda_pred * ls, dict(parts, state=ls.item())
             return loss, dict(parts, T=T)
 
         def val1():
@@ -439,7 +451,8 @@ def main(argv=None):
             return ((zp - zt) ** 2).mean() / zt.reshape(-1, zt.shape[-1]).var(0).mean()
 
         resumed_in_stage2 = resume.finished("jepa") is not None       # the weights are already those of stage 2
-        best1 = run_stage("jepa", trunk_params, loss1, val1, a.steps1, a, log, ckpt, resume)
+        params1 = trunk_params + (list(model.decoder.parameters()) if a.lambda_pred > 0 else [])
+        best1 = run_stage("jepa", params1, loss1, val1, a.steps1, a, log, ckpt, resume)
         if not resumed_in_stage2:
             model.load_state_dict(torch.load(out / "model.pt"))
         for p_ in trunk_params:

@@ -65,9 +65,12 @@ def main():
     ks = np.arange(k0, k1)
     tr = {c: {k: d[f"{c}__{k}"][i, ks] for k in ("north", "east", "h", "phi", "theta", "psi", "Va", "h_ref", "V_ref")}
           for c in a.controllers}
-    alive = {c: d[f"{c}__alive"][i, ks] for c in a.controllers}
+    alive = {c: d[f"{c}__alive"][i, ks].astype(bool) for c in a.controllers}
     t = ks * DT
-    ref = tr[a.controllers[0]]
+    ref = {k: tr[a.controllers[0]][k].copy() for k in ("h_ref", "V_ref")}
+    for c in a.controllers:  # a lost flight is frozen by the simulator: cut its curves at the envelope exit
+        for k in ("north", "east", "h", "Va"):
+            tr[c][k] = np.where(alive[c], tr[c][k], np.nan)
     group = "extreme aircraft" if d["is_test"][i] else "training-range aircraft"
 
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED,
@@ -118,9 +121,10 @@ def main():
         glyphs.append(g)
         lines_h.append(axh.plot([], [], color=col, lw=1.8, label=labels[j])[0])
         lines_v.append(axv.plot([], [], color=col, lw=1.8)[0])
-        status.append(fig.text(0.02, 0.86 - 0.05 * j, "", color=INK, fontsize=9))
+        fig.text(0.02, 0.86 - 0.05 * j, "■", color=col, fontsize=11, va="center")
+        status.append(fig.text(0.045, 0.86 - 0.05 * j, "", color=INK, fontsize=9, va="center"))
     cur_h, cur_v = axh.axvline(t[0], color=MUTED, lw=0.8), axv.axvline(t[0], color=MUTED, lw=0.8)
-    axh.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0, 1.32), ncol=1)
+    axh.legend(handles=axh.lines[:1], frameon=False, fontsize=8, loc="lower right", bbox_to_anchor=(1, 1.0))
     title = fig.text(0.02, 0.95, "", color=INK, fontsize=10.5)
     frames = list(range(0, len(ks), a.every)) + [len(ks) - 1] * a.fps
 

@@ -40,13 +40,18 @@ def features(data, ch, dt=0.05):
     psi = c["psi"]
     along = c["wind_n_est"] * np.cos(psi) + c["wind_e_est"] * np.sin(psi)
     cross = -c["wind_n_est"] * np.sin(psi) + c["wind_e_est"] * np.cos(psi)
-    hdot = np.gradient(c["h"], dt, axis=1)
+    # vertical speed: backward difference, (h_k - h_{k-1}) / dt, causal like the measurement in flight
+    # (scripts/closed_loop.py); a central difference would put h_{k+1} in step k (information from the future)
+    hdot = np.empty_like(c["h"])
+    hdot[:, 1:] = np.diff(c["h"], axis=1) / dt
+    hdot[:, 0] = hdot[:, 1]
     cols = [c["Va"], c["alpha"], c["beta"], c["p"], c["q"], c["r"], c["phi"], c["theta"], hdot,
             c["de_cmd"], c["da_cmd"], c["dr_cmd"], c["dt_cmd"], along, cross, c["wind_d_est"]]
     X = np.stack(cols, -1).astype(np.float32)
     alive = c["alive"] > 0.5
-    # the derivative of h is only reliable if both neighbours are valid
-    alive[:, 1:-1] &= alive[:, :-2] & alive[:, 2:]
+    # the derivative of h is only defined if the previous step is valid too
+    alive[:, 1:] &= alive[:, :-1]
+    alive[:, 0] = False
     return X, alive, c["h"].astype(np.float32)
 
 

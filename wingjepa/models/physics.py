@@ -186,7 +186,12 @@ class PhysicsHead(nn.Module):
             raws.append(raw)
             # contiguous copy: a strided view of Uph changes stride with the horizon T, and every new
             # stride would make the compiled step recompile (then fall back to the slow path)
+            wd = Uph[:, k, N_CTRL + 2]
+            hd_start = self.to_features(x, wd)[:, 8]
             x = self._step(x, Uph[:, k, :N_CTRL].contiguous(), dC, ac)
-            s_n = (self.to_features(x, Uph[:, k, N_CTRL + 2]) - mean_s) / std_s
+            s = self.to_features(x, wd)
+            # the vertical speed of the data is (h_k - h_{k-1}) / dt, the mean over the step: trapezoidal rule
+            s = torch.cat([s[:, :8], 0.5 * (hd_start + s[:, 8])[:, None]], -1)
+            s_n = (s - mean_s) / std_s
             out.append(s_n)
         return torch.stack(out, 1), torch.stack(raws, 1)

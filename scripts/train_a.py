@@ -16,7 +16,8 @@ head (model C) and the plain MLP baseline.
                    any aircraft (attitude kinematics from p, q, r; vertical speed from Va, alpha, beta, attitude).
   --lambda-pred L (jepa): hybrid JEPA, stage 1 loss = JEPA loss + L * state error of the decoder on the predicted
                    latents, so that the trunk also learns what the states need (the command effects); stage 2
-                   then refits the decoder on the frozen trunk as usual.
+                   then refits the decoder on the frozen trunk as usual. With --prior, the decoder is the physics
+                   head: physics-informed JEPA, the Newton-Euler state error trains the latent.
   --input-noise S: noise augmentation: Gaussian noise of sigma * std (normalized units), sigma drawn uniformly
                    in [0, S] for each window, added to the past states (the H context steps) of every training
                    batch; the future states (targets) and the validation batches stay clean. Same noise model
@@ -249,7 +250,9 @@ def build_parser():
 def resolve(ap, a):
     """Options derived from the command line, in place: head, prior (file name and loaded content) and, for c_jepa,
     the architecture of the trunk. Returns the trunk config (None outside c_jepa)."""
-    physics = a.mode in ("c_direct", "c_jepa")
+    # jepa + --prior: JEPA trunk with the physics head (with --lambda-pred, the Newton-Euler state error also trains
+    # the trunk in stage 1: physics-informed JEPA)
+    physics = a.mode in ("c_direct", "c_jepa") or (a.mode == "jepa" and a.prior is not None)
     a.head = "physics" if physics else "mlp"
     if a.target_priv and a.mode != "jepa":
         ap.error("--target-priv applies to the jepa mode only")
@@ -257,6 +260,8 @@ def resolve(ap, a):
         ap.error("--lambda-pred applies to the jepa mode only")
     if physics and not a.prior:
         ap.error("--prior is required for the c_direct and c_jepa modes")
+    if a.prior and not physics:
+        ap.error("--prior applies to the c_direct, c_jepa and jepa modes only")
     a.prior_file, a.prior = a.prior, (json.load(open(a.prior)) if physics else None)
     trunk_cfg = None
     if a.mode == "c_jepa":
@@ -439,8 +444,10 @@ def main(argv=None):
             seq, ac, clean = nxt(T, keep_clean=True)
             loss, (z0, zp, U), parts = jepa_loss(seq, ac, clean)
             if a.lambda_pred > 0:         # hybrid: the state error also reaches the encoder and the predictor
-                ls = state_err(model.head_states(z0, zp, U, seq, H, ac)[0], seq)
-                loss, parts = loss + a.lambda_pred * ls, dict(parts, state=ls.item())
+                pred_s, raw = model.head_states(z0, zp, U, seq, H, ac)
+                ls = state_err(pred_s, seq)
+                res = (raw ** 2).mean() if raw is not None else ls.new_zeros(())
+                loss, parts = loss + a.lambda_pred * (ls + a.lambda_res * res), dict(parts, state=ls.item())
             return loss, dict(parts, T=T)
 
         def val1():
@@ -459,7 +466,8 @@ def main(argv=None):
             p_.requires_grad_(False)                                  # stage 2: trunk frozen
 
         def loss2(step):
-            return state_loss(*nxt(T_max), frozen=True)[0], {}
+            ls, res, _ = state_loss(*nxt(T_max), frozen=True)
+            return ls + a.lambda_res * res, dict(state=ls.item(), res=res.item())
 
         best2 = run_stage("decodeur", list(model.decoder.parameters()), loss2, val_state, a.steps2, a, log, ckpt,
                           resume)

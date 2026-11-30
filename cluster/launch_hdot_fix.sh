@@ -7,6 +7,8 @@
 #   jepaT1, jepa      latent model, JEPA loss, T = 1 and T = 20
 #   jepahyb01, jepahyb1   hybrid JEPA (--lambda-pred 0.1 and 1): JEPA loss + state error through the trunk, T = 20
 #   jepapi            physics head on the frozen trunk of jepa (SkyJEPA's physics probe)
+#   jepaphys          physics-informed JEPA: JEPA loss + 0.1 * state error of the physics head (Newton-Euler), which
+#                     also trains the latent in stage 1; then the physics head is refit on the frozen trunk
 # Each run is evaluated (scripts/eval_skyjepa.py); then, per seed, closed-loop MPPI (same settings as the unroll
 # sweep) of every finished model, and one command-response job on all the runs.
 #   bash cluster/launch_hdot_fix.sh
@@ -39,7 +41,7 @@ run() {
     local j
     j=$(sub $GW $dep -J $n -o runs/slurm/$n-%j.out --wrap "$GPUENV && $tr && $evc") || return
     LAST=$j
-    if [[ "$*" == *"--mode c_"* ]]; then
+    if [[ "$*" == *"--mode c_"* || "$*" == *"--prior"* ]]; then
         LAST=$(sub $GW -J $n-retry --dependency=afterany:$j -o runs/slurm/$n-retry-%j.out \
             --wrap "$GPUENV && if [ -f runs/$n/resume.pt ]; then $tr && $evc; else echo already finished; fi") || return
     fi
@@ -69,8 +71,9 @@ for s in 0 1 2; do
     run jepahyb01_advh_s$s "" --mode jepa $O --lambda-pred 0.1; MAIN="$MAIN:$LAST"
     run jepahyb1_advh_s$s "" --mode jepa $O --lambda-pred 1; MAIN="$MAIN:$LAST"
     run jepapi_advh_s$s "--dependency=afterok:$J" --mode c_jepa $O --prior $PR --trunk runs/jepa_advh_s$s; PI=$LAST
+    run jepaphys_advh_s$s "" --mode jepa $O --lambda-pred 0.1 --prior $PR; PI="$PI:$LAST"
     cl $s main "${MAIN#:}" mlpT1 mlp pred a0 jepaT1 jepa jepahyb01 jepahyb1
-    cl $s pi "$PI" jepapi
+    cl $s pi "$PI" jepapi jepaphys
     ALL="$ALL:${MAIN#:}:$PI"
 done
 

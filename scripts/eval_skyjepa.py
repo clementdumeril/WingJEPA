@@ -17,6 +17,9 @@ For each model and each aircraft group of the set:
     noise_robustness); the other kinds go to noise_robustness_<kind>, their settings to noise_settings (both absent
     by default, so the default output is unchanged). Each kind has its own fixed seed, and the same realization
     is used for every model and level.
+    --noise-levels: other levels than the default 0, 0.05, 0.1, 0.2, 0.5 (e.g. up to 2, past where every model
+    breaks); dropout keeps only the levels <= 1. When the levels differ from the default they are recorded in
+    noise_settings.
 Options for the comparisons across datasets and the partially observed tests (all off by default):
   --std-from RUN: one common per-state std (that run's training statistics) for the normalized errors and the noise
     levels of every model, instead of each model's own: models trained on different datasets then share units.
@@ -136,6 +139,8 @@ def main():
     ap.add_argument("--noise-kinds", nargs="+", default=["gauss"], choices=KINDS,
                     help="noise kinds of the robustness test (gauss is always run)")
     ap.add_argument("--noise-rho", type=float, default=0.95, help="AR(1) coefficient per step of the colored noise")
+    ap.add_argument("--noise-levels", type=float, nargs="+", default=SIGMAS,
+                    help="levels of the robustness test (default 0 0.05 0.1 0.2 0.5; dropout: probabilities <= 1)")
     ap.add_argument("--max-rollouts", type=int, default=2000)
     ap.add_argument("--tag", default="", help="suffix of the output file, e.g. _on_advanced to evaluate a model on "
                     "another dataset without overwriting its own eval_skyjepa_<set>.json")
@@ -152,6 +157,9 @@ def main():
     rng_kind = {k: np.random.default_rng(1 + KINDS.index(k)) for k in kinds}     # apart from rng: gauss unchanged
     settings = dict(levels="std of each state; dropout: probability of a lost measurement",
                     kinds=["gauss"] + kinds, **({"rho": a.noise_rho} if "colored" in kinds else {}))
+    custom_levels = list(a.noise_levels) != SIGMAS
+    if custom_levels:
+        settings["values"] = list(a.noise_levels)
 
     data, ch, meta = load_set(a.data_dir, a.set)
     X, alive, _ = features(data, ch)
@@ -224,7 +232,7 @@ def main():
             robust = {}
             for kind, real in reals.items():
                 r = robust[kind] = {}
-                for s in SIGMAS:
+                for s in (a.noise_levels if kind != "dropout" else [x for x in a.noise_levels if x <= 1]):
                     noisy = sq.copy()
                     noisy[:, :H, :N_STATE] = corrupt(past_m, kind, s, std, real)[:, Hm - H:]
                     pn = predict(model, norm, noisy[:, :H + Ln], H, True, ac).astype(np.float64)
@@ -257,14 +265,15 @@ def main():
                 res["noise_realistic"] = dict(levels=rr, std=REAL_STD.tolist(), bias=REAL_BIAS.tolist())
             if a.obs != "none" or std_common is not None or a.z_ablation != "none":
                 res["settings"] = dict(obs=a.obs, std_from=a.std_from, z_ablation=a.z_ablation)
-            if kinds:                                                   # default run: same keys as before
+            if kinds or custom_levels:                                  # default run: same keys as before
                 res.update(noise_settings=settings, **{f"noise_robustness_{k}": robust[k] for k in kinds})
             k1, kL = int(1 / DT) - 1, L - 1
             print(f"   {Path(d).name:34s} pos {res['position_rmse_m'][k1]:6.2f} / {res['position_rmse_m'][kL]:6.1f} m"
                   f"  att {res['attitude_rmse_deg'][k1]:5.1f} / {res['attitude_rmse_deg'][kL]:5.1f} deg"
                   f"  CR {res['compounding_ratio'][kL]:5.2f}  straight {straight.mean():5.2f}"
-                  f"  noise0 {robust['gauss']['0']['median']:.3f}  (1 s / {a.horizon_s:g} s)"
-                  + "".join(f"  {k}{SIGMAS[-1]:g} {robust[k][f'{SIGMAS[-1]:g}']['median']:.3f}" for k in kinds)
+                  f"  noise0 {robust['gauss'].get('0', {}).get('median', np.nan):.3f}  (1 s / {a.horizon_s:g} s)"
+                  + "".join(f"  {k}{max(robust[k], key=float)} {robust[k][max(robust[k], key=float)]['median']:.3f}"
+                            for k in kinds)
                   + ("".join(f"  real{m}x {res['noise_realistic']['levels'][m]['position_m'].get('1.5', np.nan):.2f}m"
                              for m in ("1", "4")) if real_rn is not None else ""))
             out = Path(d) / f"eval_skyjepa_{a.set}{a.tag}.json"

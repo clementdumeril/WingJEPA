@@ -30,7 +30,10 @@ Usage (cluster, GPU):
   python scripts/closed_loop.py --config configs/data_advanced.yaml --controllers tecs runs/c_direct_adv_s0 \
       runs/c_jepa_adv_s0 runs/a0_adv_s0 --out runs/closed_loop/adv_noise0.json [--noise 0.2] \
       [--turbulence moderate --gust 3] [--noise-kind colored --noise-rho 0.95]
-Writes <out>.json (metrics per controller and aircraft group) and <out>_traces.npz (time series).
+Writes <out>.json (metrics per controller and aircraft group) and <out>_traces.npz (time series). A group with no
+aircraft (--n-train 0: extreme aircraft only) is left out. alive_start: fraction of the group still flying when the
+controller takes over (the warm-up under TECS sees the same sensor noise and wind; at high levels it loses aircraft
+for every controller alike).
 """
 import argparse
 import json
@@ -275,6 +278,8 @@ def run(name, a, cfg, std_state, H_hist, dev):
             refs = (fl.h0, fl.V0, np.zeros(n))
             cmd, thr = warm_ctrl(s_meas, h, *refs)
         else:
+            if k == 0:
+                fl.alive_start = fl.alive.copy()                      # alive when the controller takes over
             refs = (fl.h_ref[:, k], fl.V_ref[:, k], fl.phi_ref[:, k])
             if name == "tecs":
                 cmd, thr = ctrl(s_meas, h, *refs)
@@ -299,6 +304,8 @@ def run(name, a, cfg, std_state, H_hist, dev):
 def metrics(fl, tr, alive_t):
     out = {}
     for g, m in (("avions_entrainement", ~fl.is_test), ("avions_de_test", fl.is_test)):
+        if not m.any():                                  # --n-train 0 or --n-test 0: group left out
+            continue
         al = alive_t[m]
         def rms(x, y, scale=1.0):
             e = np.where(al, (tr[x][m] - tr[y][m]) * scale, np.nan)
@@ -307,7 +314,8 @@ def metrics(fl, tr, alive_t):
         out[g] = dict(n=int(m.sum()), survival=float(al[:, -1].mean()), time_alive_s=float(al.sum(1).mean() * DT),
                       rms_h_m=rms("h", "h_ref"), rms_V_ms=rms("Va", "V_ref"),
                       rms_phi_deg=rms("phi", "phi_ref", 180 / np.pi),
-                      mean_abs_dcmd=float(np.nanmean(np.where(al[:, 1:, None], du, np.nan))))
+                      mean_abs_dcmd=float(np.nanmean(np.where(al[:, 1:, None], du, np.nan))),
+                      alive_start=float(getattr(fl, "alive_start", fl.alive)[m].mean()))
     return out
 
 

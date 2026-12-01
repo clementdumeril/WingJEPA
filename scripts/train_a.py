@@ -34,13 +34,29 @@ head (model C) and the plain MLP baseline.
 --action-encoder 1: as in SkyJEPA (eq. 7-8), the predictor receives at each step the encoding of the
                    commands applied up to that step (TCN of --act-channels) instead of the raw command; the
                    state latent and the JEPA targets stay states only. A c_jepa run takes this from its trunk.
+Options aimed at the command response of the latent model (default: off, the behaviour of the earlier runs):
+--lambda-inv L (jepa): inverse-dynamics loss in stage 1, weight L: a small network g (models/jepa.py,
+                   InverseDynamics) reads the normalized command u_k back from the encoder latents of the TRUE
+                   state windows ending at k and k+1 and from u_{k-1}; it trains the encoder (and g, dropped after
+                   stage 1) so that the latent holds the effect of the command changes. Logged as "inv".
+--predictor affine: control-affine predictor z_{k+1} = z_k + f(z_k, w_k) + B(z_k) a_k instead of the GRU (a_k:
+                   output of the action encoder, or the raw commands). A c_jepa run takes this from its trunk.
+--target-window Ht (jepa): the JEPA targets encode windows of the last Ht steps instead of H, so that they share
+                   fewer steps with the context window.
+--head-kind residual (c_direct, c_jepa, jepa): the residual control of the physics head (same inputs: z_k, carried
+                   state, commands, wind; same start from the last measured state; s_{k+1} = s_k + out_scale * MLP,
+                   no equations of motion, no prior). In jepa mode it replaces the MLP decoder.
+--correction param (physics head): identification head, the 38 prior coefficients are changed once per prediction
+                   from z_0 (models/physics.py); --param-bound B bounds each change to +-B scales. Needs a prior
+                   with structure (with the null prior the coefficients cannot move).
 Training horizon: from --T steps at the start up to --T-max steps (linear curriculum reached at
 --curriculum-frac of the training); validation always uses --T-max.
 The best weights on the validation flights are kept.
 
-Options of the earlier Ultra Stick studies (other modes, constrained and port-Hamiltonian heads, command-history
-encoders, context latent, EMA target encoder...) are in the tag ultrastick-final; config.json still records them
-at their "off" value (REMOVED below), so that runs started before their removal resume and read the same.
+Options of the earlier Ultra Stick studies (other modes, port-Hamiltonian head, command-history encoders, context
+latent, EMA target encoder...) are in the tag ultrastick-final; config.json still records them at their "off"
+value (REMOVED below), so that runs started before their removal resume and read the same. The target window, the
+residual head and the "param" correction were restored with the same names and "off" values.
 
 v2 inputs by default (2 s of past, 5-layer encoder, mass and inertias as input). The SkyJEPA suite uses
 --H 11 --channels 8,8,16 --dilations 1,2,4 --z-dim 24 --aircraft-input 0 --action-encoder 1.
@@ -74,9 +90,9 @@ from wingjepa.models.jepa import model_from_config, sigreg  # noqa: E402
 MODES = ["jepa", "a0", "c_direct", "c_jepa", "mlp_direct"]
 # options removed with the earlier studies, at the value they had in every run of this pipeline: still written in
 # config.json and in the restart key, so both stay identical to those of the runs started before the removal
-REMOVED = dict(action_history=0, target_window=0, context_dim=0, context_channels="8,8,16", id_jepa=0.0,
-               id_gap_s=2.0, lambda_state=1.0, oracle_params=0, correction="free", param_bound=0.0,
-               head_kind="physics", ema=0.0, ft_lr=1e-3)
+# (target_window, correction, param_bound and head_kind were in this list: restored as flags with the same defaults)
+REMOVED = dict(action_history=0, context_dim=0, context_channels="8,8,16", id_jepa=0.0,
+               id_gap_s=2.0, lambda_state=1.0, oracle_params=0, ema=0.0, ft_lr=1e-3)
 
 
 def lr_at(step, total, peak, warmup, floor):
@@ -196,6 +212,13 @@ def build_parser():
     ap.add_argument("--action-encoder", type=int, default=0,
                     help="1: the predictor reads the commands through an action encoder (SkyJEPA's Enc_phi)")
     ap.add_argument("--act-channels", default="4,4,8", help="channels of the action encoder layers")
+    ap.add_argument("--predictor", choices=["gru", "affine"], default="gru",
+                    help="latent predictor: GRU, or control-affine z' = z + f(z, wind) + B(z) a")
+    ap.add_argument("--target-window", type=int, default=0,
+                    help="jepa: steps of the windows encoded as JEPA targets (default 0: --H)")
+    ap.add_argument("--lambda-inv", type=float, default=0.0,
+                    help="jepa: weight of the inverse-dynamics loss in stage 1 (command u_k read back from the "
+                         "encoder latents of the true windows ending at k and k+1 and from u_{k-1}); 0 = off")
     ap.add_argument("--T", type=int, default=20, help="training horizon at the start (steps of 0.05 s)")
     ap.add_argument("--T-max", type=int, default=None, help="final horizon (default: --T, no curriculum)")
     ap.add_argument("--curriculum-frac", type=float, default=0.5)
@@ -218,6 +241,14 @@ def build_parser():
     ap.add_argument("--train-frac", type=float, default=1.0,
                     help="fraction of the training and validation flights kept (nested subsets, fixed draw)")
     ap.add_argument("--out-scale", type=float, default=0.1, help="scale of the correction (coefficients)")
+    ap.add_argument("--head-kind", choices=["physics", "residual"], default="physics",
+                    help="c_direct, c_jepa, jepa: physics head (with --prior), or its residual MLP control (same "
+                         "inputs and integration, no equations of motion, no prior)")
+    ap.add_argument("--correction", choices=["free", "param"], default="free",
+                    help="physics head: free forces at every step, or prior coefficients changed once per "
+                         "prediction from z_0 (identification; needs a prior with structure)")
+    ap.add_argument("--param-bound", type=float, default=0.0,
+                    help="--correction param: largest change of a coefficient, in units of its scale (0 = no bound)")
     ap.add_argument("--max-skip-streak", type=int, default=500,
                     help="stop when this many batches in a row have a non-finite loss or gradient")
     ap.add_argument("--n-sub", type=int, default=1, help="RK4 sub-steps per 0.05 s step (physics head)")
@@ -252,12 +283,23 @@ def resolve(ap, a):
     the architecture of the trunk. Returns the trunk config (None outside c_jepa)."""
     # jepa + --prior: JEPA trunk with the physics head (with --lambda-pred, the Newton-Euler state error also trains
     # the trunk in stage 1: physics-informed JEPA)
-    physics = a.mode in ("c_direct", "c_jepa") or (a.mode == "jepa" and a.prior is not None)
-    a.head = "physics" if physics else "mlp"
-    if a.target_priv and a.mode != "jepa":
-        ap.error("--target-priv applies to the jepa mode only")
-    if a.lambda_pred and a.mode != "jepa":
-        ap.error("--lambda-pred applies to the jepa mode only")
+    residual = a.head_kind == "residual"
+    if residual and a.mode not in ("c_direct", "c_jepa", "jepa"):
+        ap.error("--head-kind residual applies to the c_direct, c_jepa and jepa modes only")
+    if residual and a.prior:
+        ap.error("--head-kind residual uses no prior: drop --prior")
+    physics = not residual and (a.mode in ("c_direct", "c_jepa") or (a.mode == "jepa" and a.prior is not None))
+    a.head = "physics" if physics else ("residual" if residual else "mlp")
+    for flag, k in (("--target-priv", "target_priv"), ("--lambda-pred", "lambda_pred"), ("--lambda-inv", "lambda_inv"),
+                    ("--target-window", "target_window")):
+        if getattr(a, k) and a.mode != "jepa":
+            ap.error(f"{flag} applies to the jepa mode only")
+    if not 0 <= a.target_window <= a.H:
+        ap.error("--target-window must be between 0 (= --H) and --H")
+    if a.correction != "free" and not physics:
+        ap.error("--correction applies to the physics head only")
+    if a.param_bound and a.correction != "param":
+        ap.error("--param-bound applies to --correction param only")
     if physics and not a.prior:
         ap.error("--prior is required for the c_direct and c_jepa modes")
     if a.prior and not physics:
@@ -272,6 +314,7 @@ def resolve(ap, a):
             setattr(a, k, trunk_cfg.get(k, getattr(a, k)))
         a.action_encoder = trunk_cfg.get("action_encoder", 0)
         a.act_channels = trunk_cfg.get("act_channels", a.act_channels)
+        a.predictor = trunk_cfg.get("predictor") or "gru"
     return trunk_cfg
 
 
@@ -306,6 +349,13 @@ def main(argv=None):
         priv_mean, priv_std = Pp[tr].mean(0), np.maximum(Pp[tr].std(0), 1e-6)
         P = np.concatenate([P, Pp], 1)
     norm = Normalizer.from_dict(trunk_cfg["norm"]) if trunk_cfg else Normalizer.fit(X[tr], alive[tr])
+    # aircraft input standardized with the training flights (std floored: a constant column such as Ixz = 0 gives 0);
+    # c_jepa keeps the one of its trunk (None for a trunk made before ac_norm: Ultra Stick nominal, as it was trained)
+    ac_norm = None
+    if a.aircraft_input:
+        Ptr = P[tr, :5].astype(np.float64)
+        ac_norm = (trunk_cfg.get("ac_norm") if trunk_cfg else
+                   dict(mean=Ptr.mean(0).tolist(), std=np.maximum(Ptr.std(0), 1e-6).tolist()))
     Xn = norm(X)
     T_max = a.T_max or a.T
     S_tr = WindowSampler(Xn[tr], alive[tr], a.H, T_max, seed=a.seed, P=P[tr])
@@ -329,12 +379,12 @@ def main(argv=None):
     print(f"flights: {tr.sum()} training, {va.sum()} validation; windows: {len(S_tr)} / {len(S_va)}; "
           f"device {dev}", flush=True)
 
-    model = model_from_config(dict(vars(a), norm=norm.to_dict())).to(dev)
+    model = model_from_config(dict(vars(a), norm=norm.to_dict(), ac_norm=ac_norm)).to(dev)
     if a.compile and physics:
         model.decoder.compile_step()
     # config written now as well (rewritten with the results at the end): a run stopped by the time
     # limit keeps its best weights and can still be evaluated
-    json.dump(dict(vars(a), features=FEATURES, n_params=model.n_params(), norm=norm.to_dict()),
+    json.dump(dict(vars(a), features=FEATURES, n_params=model.n_params(), norm=norm.to_dict(), ac_norm=ac_norm),
               open(out / "config.json", "w"), indent=1)
     if trunk_cfg:
         trunk = model_from_config(trunk_cfg)
@@ -417,7 +467,7 @@ def main(argv=None):
     later = dict(param_bound=0.0, action_history=0, target_window=0, action_encoder=0, act_channels="4,4,8",
                  obs="none", target_priv=0, train_frac=1.0,
                  lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", mlp_hidden="50,50",
-                 context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0)
+                 context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0, lambda_inv=0.0, predictor="gru")
     key = json.dumps({k: v for k, v in vars(a).items() if k not in machine and later.get(k, object()) != v},
                      sort_keys=True, default=str)
     resume = Resume(out / "resume.pt", a.checkpoint_min, key, [model], S_tr, log)
@@ -448,6 +498,9 @@ def main(argv=None):
                 ls = state_err(pred_s, seq)
                 res = (raw ** 2).mean() if raw is not None else ls.new_zeros(())
                 loss, parts = loss + a.lambda_pred * (ls + a.lambda_res * res), dict(parts, state=ls.item())
+            if a.lambda_inv > 0:          # inverse dynamics on the latents of the true (clean) windows
+                li = model.inverse_loss(clean, H, ac)
+                loss, parts = loss + a.lambda_inv * li, dict(parts, inv=li.item())
             return loss, dict(parts, T=T)
 
         def val1():
@@ -459,6 +512,8 @@ def main(argv=None):
 
         resumed_in_stage2 = resume.finished("jepa") is not None       # the weights are already those of stage 2
         params1 = trunk_params + (list(model.decoder.parameters()) if a.lambda_pred > 0 else [])
+        if model.inverse is not None:     # trained with the trunk in stage 1 only, not used afterwards
+            params1 += list(model.inverse.parameters())
         best1 = run_stage("jepa", params1, loss1, val1, a.steps1, a, log, ckpt, resume)
         if not resumed_in_stage2:
             model.load_state_dict(torch.load(out / "model.pt"))
@@ -499,7 +554,8 @@ def main(argv=None):
         best = run_stage(a.mode, list(model.parameters()), loss_direct, val_state, steps, a, log, ckpt, resume)
         summary = dict(best_val_state=best)
 
-    cfg = dict(vars(a), features=FEATURES, n_params=model.n_params(), norm=norm.to_dict(), **summary)
+    cfg = dict(vars(a), features=FEATURES, n_params=model.n_params(), norm=norm.to_dict(), ac_norm=ac_norm,
+               **summary)
     json.dump(cfg, open(out / "config.json", "w"), indent=1)
     json.dump(log, open(out / "log.json", "w"))
     resume.clear()

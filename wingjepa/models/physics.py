@@ -19,6 +19,16 @@ The prior is a model linear in its parameters, with coefficients in stability ax
 (regressors: TERMS). The SkyJEPA suite uses the null prior with the geometry of the advanced_plane
 (configs/priors/advanced_plane_nul.json): all the aerodynamics is learned. The fitted, generic and wrong priors of
 the Ultra Stick study were built by archive/ultrastick/scripts/fit_prior.py.
+
+correction="param" (identification head): no free forces. From z_0 alone, the network outputs ONCE PER PREDICTION
+a change of each of the 38 prior coefficients (stability derivatives, control effectiveness, thrust curve):
+c = c_prior + scale * delta, scale = |c_prior| + 10 % of the mean |c| of its group. The physics then propagates the
+state with these coefficients, nothing is added step by step: the network can only identify the aircraft, the
+equations carry the dynamics. Needs a prior with structure: with the null prior every scale is ~1e-6 and the
+coefficients cannot move.
+param_bound B > 0: delta = B * tanh(out_scale * raw / B), each coefficient stays within +-B * scale of the prior
+(same as unbounded for small changes). Without it, a poor prior can push coefficients through a sign change, the
+dynamics diverge and the training stops learning.
 """
 import math
 
@@ -58,10 +68,18 @@ class PhysicsHead(nn.Module):
     norm_mean, norm_std: normalization of the 16 quantities (to read the inputs and return normalized
     outputs, like the MLP decoder)."""
 
-    def __init__(self, prior, norm_mean, norm_std, z_dim=32, hidden=64, out_scale=0.1, n_sub=1, dt=0.05):
+    def __init__(self, prior, norm_mean, norm_std, z_dim=32, hidden=64, out_scale=0.1, n_sub=1, dt=0.05,
+                 correction="free", param_bound=0.0):
         super().__init__()
+        assert correction in ("free", "param"), correction
+        self.mode, self.param_bound = correction, param_bound
         for k in COEFS:
             self.register_buffer(f"c_{k}", torch.tensor(prior["coef"][k], dtype=torch.float32))
+        scale = []
+        for k in COEFS:
+            c = torch.tensor(prior["coef"][k], dtype=torch.float32).abs()
+            scale.append(c + 0.1 * c.mean() + 1e-6)
+        self.register_buffer("coef_scale", torch.cat(scale), persistent=False)     # (38,), rebuilt from the prior
         self.rho, self.S, self.b, self.c, self.g = (float(prior[k]) for k in ("rho", "S", "b", "c", "g"))
         self.register_buffer("mean", torch.as_tensor(norm_mean, dtype=torch.float32))
         self.register_buffer("std", torch.as_tensor(norm_std, dtype=torch.float32))
@@ -70,21 +88,27 @@ class PhysicsHead(nn.Module):
         self.register_buffer("hi", torch.tensor([80.0, 40, 40, 8, 8, 8, math.pi, 1.4]))
         self.out_scale, self.n_sub, self.dt = out_scale, n_sub, dt
         self._step = self.step                                   # replaced by a compiled version (compile_step())
-        self.net = nn.Sequential(nn.Linear(z_dim + N_STATE + N_CTRL + N_WIND, hidden), nn.GELU(),
-                                 nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 6))
+        if correction == "param":
+            n_in, n_out = z_dim, len(self.coef_scale)
+        else:
+            n_in, n_out = z_dim + N_STATE + N_CTRL + N_WIND, 6
+        self.net = nn.Sequential(nn.Linear(n_in, hidden), nn.GELU(),
+                                 nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, n_out))
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
 
     # ---------- prior
-    def coefficients(self):
-        """The 38 coefficients of the prior, in COEFS order (38,)."""
-        return torch.cat([getattr(self, f"c_{k}") for k in COEFS])
+    def coefficients(self, dcoef=None):
+        """The 38 coefficients in COEFS order: (38,) for the prior, (B, 38) changed by dcoef (B, 38)."""
+        c = torch.cat([getattr(self, f"c_{k}") for k in COEFS])
+        return c if dcoef is None else c + dcoef * self.coef_scale
 
-    def prior_body(self, alpha, beta, de, da, dr, p, q, r, thr, Va):
-        """Prior coefficients in body axes (B, 6): CX, CY, CZ (thrust included), Cl, Cm, Cn."""
+    def prior_body(self, alpha, beta, de, da, dr, p, q, r, thr, Va, dcoef=None):
+        """Prior coefficients in body axes (B, 6): CX, CY, CZ (thrust included), Cl, Cm, Cn.
+        dcoef (B, 38): change of the coefficients for this prediction ("param" head), None = prior as is."""
         V2 = 2 * Va
         R = regressors(alpha, beta, de, da, dr, p * self.b / V2, q * self.c / V2, r * self.b / V2, thr, Va)
-        cf, C, i = self.coefficients(), {}, 0
+        cf, C, i = self.coefficients(dcoef), {}, 0
         for k in COEFS:
             C[k] = sum(cf[..., i + j] * x for j, x in enumerate(R[k]))
             i += len(R[k])
@@ -120,13 +144,17 @@ class PhysicsHead(nn.Module):
 
     # ---------- dynamics
     def derivatives(self, x, ctrl, dC, ac):
-        """x (B, 8), ctrl (B, 4) physical, ac (B, 5) mass and inertias; dC (B, 6): correction, body-axis
-        coefficients added to the prior."""
+        """x (B, 8), ctrl (B, 4) physical, ac (B, 5) mass and inertias; dC: correction, (B, 6) body-axis
+        coefficients added to the prior ("free"), or (B, 38) change of the prior coefficients ("param")."""
         # bounds also at the intermediate RK4 stages (otherwise theta can cross 90 deg there: infinite tan)
         x = torch.maximum(torch.minimum(x, self.hi), self.lo)
         u, v, w, p, q, r, phi, th = x.unbind(-1)
         Va, alpha, beta = self.air_data(x)
-        C = self.prior_body(alpha, beta, ctrl[:, 0], ctrl[:, 1], ctrl[:, 2], p, q, r, ctrl[:, 3], Va) + dC
+        args = (alpha, beta, ctrl[:, 0], ctrl[:, 1], ctrl[:, 2], p, q, r, ctrl[:, 3], Va)
+        if self.mode == "param":
+            C = self.prior_body(*args, dcoef=dC)
+        else:
+            C = self.prior_body(*args) + dC
         qS = 0.5 * self.rho * Va * Va * self.S
         m, Ixx, Iyy, Izz, Ixz = ac[..., :5].unbind(-1)
         g = self.g
@@ -157,10 +185,12 @@ class PhysicsHead(nn.Module):
             x = torch.maximum(torch.minimum(x, self.hi), self.lo)
         return x
 
-    def correction(self, z, s_n, u_n):
-        """Correction (B, 6) from z_k, the normalized state and inputs, and the raw network output (for the size
-        penalty)."""
-        raw = self.net(torch.cat([z, s_n, u_n], -1))
+    def correction(self, z, s_n=None, u_n=None):
+        """Correction and raw network output (for the size penalty): (B, 6) from z_k, the normalized state and
+        inputs ("free"), or (B, 38) coefficient changes from z_0 alone ("param")."""
+        raw = self.net(z if self.mode == "param" else torch.cat([z, s_n, u_n], -1))
+        if self.mode == "param" and self.param_bound > 0:
+            return self.param_bound * torch.tanh(raw * self.out_scale / self.param_bound), raw
         return raw * self.out_scale, raw
 
     def compile_step(self):
@@ -174,16 +204,21 @@ class PhysicsHead(nn.Module):
     def forward(self, zs, s0, U, ac):
         """zs (B, T, D): latents z_0..z_{T-1} (start of each step); s0 (B, 9): last observed state,
         normalized; U (B, T, 7): normalized future inputs; ac (B, 5).
-        -> normalized predicted states (B, T, 9), raw outputs of the correction (B, T, 6)."""
+        -> normalized predicted states (B, T, 9), raw outputs of the correction: (B, T, 6) ("free"), or (B, 1, 38)
+        ("param", one set of coefficients for the whole prediction)."""
         mean_s, std_s = self.mean[:N_STATE], self.std[:N_STATE]
         mean_u, std_u = self.mean[N_STATE:], self.std[N_STATE:]
         Uph = U * std_u + mean_u
         x = self.from_features(s0 * std_s + mean_s)
         s_n, out, raws = s0, [], []
         ac = ac[:, :5]
-        for k in range(U.shape[1]):
-            dC, raw = self.correction(zs[:, k], s_n, U[:, k])
+        if self.mode == "param":
+            dC, raw = self.correction(zs[:, 0])
             raws.append(raw)
+        for k in range(U.shape[1]):
+            if self.mode != "param":
+                dC, raw = self.correction(zs[:, k], s_n, U[:, k])
+                raws.append(raw)
             # contiguous copy: a strided view of Uph changes stride with the horizon T, and every new
             # stride would make the compiled step recompile (then fall back to the slow path)
             wd = Uph[:, k, N_CTRL + 2]

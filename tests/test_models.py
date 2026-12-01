@@ -146,8 +146,8 @@ def test_mlp_direct_shapes_causality_and_size():
     assert not torch.allclose(wind[:, 1], pred[:, 1])
 
 
-@pytest.mark.parametrize("option", [dict(action_history=2), dict(context_dim=8), dict(head="residual"),
-                                    dict(head="physics", correction="param"), dict(head="physics", oracle_params=1)])
+@pytest.mark.parametrize("option", [dict(action_history=2), dict(context_dim=8),
+                                    dict(head="physics", correction="porth"), dict(head="physics", oracle_params=1)])
 def test_runs_with_removed_options_are_refused(option):
     """A run of an earlier study whose architecture is no longer in the code fails with a message naming the tag,
     instead of loading wrong weights; the same keys at their "off" value (written by every run) load."""

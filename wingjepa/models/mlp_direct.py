@@ -17,13 +17,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from wingjepa.data.windows import N_CTRL, N_STATE, N_WIND
-from wingjepa.models.jepa import NOMINAL_AIRCRAFT, WorldModel
+from wingjepa.models.jepa import WorldModel, aircraft_input, set_aircraft_norm
 
 
 class MLPDirect(nn.Module):
     latent = False
 
-    def __init__(self, H, hidden=(50, 50), n_ctx=0):
+    def __init__(self, H, hidden=(50, 50), n_ctx=0, ac_norm=None):
         super().__init__()
         self.H, self.n_ctx, self.head = H, n_ctx, "mlp_direct"
         self.receptive_field = H
@@ -37,20 +37,18 @@ class MLPDirect(nn.Module):
         # zero increment at the start: the untrained model is the "constant state" reference
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
-        self.register_buffer("ac_nominal", torch.tensor(NOMINAL_AIRCRAFT), persistent=False)
+        set_aircraft_norm(self, ac_norm)
 
     @classmethod
     def from_config(cls, cfg):
         hidden = tuple(int(x) for x in str(cfg.get("mlp_hidden") or "50,50").split(","))
-        return cls(cfg["H"], hidden, n_ctx=5 if cfg.get("aircraft_input") else 0)
+        return cls(cfg["H"], hidden, n_ctx=5 if cfg.get("aircraft_input") else 0, ac_norm=cfg.get("ac_norm"))
 
     future_inputs = staticmethod(WorldModel.future_inputs)
 
     def ctx(self, ac):
-        """Aircraft parameters (B, 5) -> input: relative deviation from nominal, / 0.3 (as WorldModel.ctx)."""
-        if not self.n_ctx:
-            return None
-        return (ac[:, :5] / self.ac_nominal - 1) / 0.3
+        """Aircraft parameters (B, 5) -> input (jepa.aircraft_input, as WorldModel.ctx)."""
+        return aircraft_input(self, ac)
 
     def step(self, states, cmds, u, c=None):
         """states (B, H, 9), cmds (B, H, 4) commands that led to them, u (B, 7) command and wind applied

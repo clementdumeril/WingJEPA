@@ -29,6 +29,12 @@ RECIPES = {   # run name -> (options after --mode, trunk run or None)
     "c_jepa_jepa": (f"c_jepa --prior {PRIOR}", "jepa"),
     "c_direct": (f"c_direct --prior {PRIOR}", None),
     "mlp_direct": ("mlp_direct --mlp-hidden 50,50", None),
+    "jepa_inv": ("jepa --lambda-inv 1", None),
+    "jepa_affine": ("jepa --predictor affine", None),
+    "jepa_tw2": ("jepa --target-window 2", None),
+    "c_jepa_residual": ("c_jepa --head-kind residual", "jepa"),
+    "c_jepa_affine": (f"c_jepa --prior {PRIOR}", "jepa_affine"),
+    "c_jepa_param": (f"c_jepa --prior {PRIOR} --correction param --param-bound 1", "jepa"),
 }
 # normalization around the advanced_plane cruise (15 m/s), so that the physics head integrates plausible states
 MEAN = np.array([15, 0.05, 0, 0, 0, 0, 0, 0.05, 0, 0, 0, 0, 0.25, 0, 0, 0], np.float32)
@@ -72,7 +78,10 @@ def runs(tmp_path_factory):
 def test_recipe_builds_and_predicts(runs, name):
     d, built = runs
     a, model = built[name]
-    assert a.head == ("physics" if a.mode in ("c_direct", "c_jepa") else "mlp")
+    if a.head_kind == "residual":
+        assert a.head == "residual"
+    else:
+        assert a.head == ("physics" if a.mode in ("c_direct", "c_jepa") else "mlp")
     for k, off in REMOVED.items():                                     # config.json keys of the removed options
         assert getattr(a, k) == off
     torch.manual_seed(1)
@@ -83,13 +92,17 @@ def test_recipe_builds_and_predicts(runs, name):
         pred, raw = model.predict_states(seq, a.H, True, ac)
     assert pred.shape == (B, T, N_STATE) and torch.isfinite(pred).all()
     if a.head == "physics":
-        assert raw.shape == (B, T, 6)
+        assert raw.shape == ((B, 1, 38) if a.correction == "param" else (B, T, 6))
+    if a.head == "residual":
+        assert raw.shape == (B, T, N_STATE)
+    if a.lambda_inv:
+        assert model.inverse_loss(seq, a.H, ac).shape == ()
     if a.mode == "jepa":
         assert model.target_latents(seq, a.H).shape == (B, T, 24)
     if a.mode == "c_jepa":                                             # the trunk is the one of its run
         trunk = built[RECIPES[name][1]][1]
         torch.testing.assert_close(model.encoder.state_dict(), trunk.encoder.state_dict())
-        assert a.H == 11 and a.action_encoder == 1
+        assert a.H == 11 and a.action_encoder == 1 and a.predictor == built[RECIPES[name][1]][0].predictor
     m2, cfg, _ = load_model(d / name)                                  # reloads as the evaluation scripts do
     with torch.no_grad():
         torch.testing.assert_close(m2.predict_states(seq, cfg["H"], True, ac)[0], pred)

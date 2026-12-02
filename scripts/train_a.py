@@ -25,6 +25,10 @@ head (model C) and the plain MLP baseline.
 --obs realistic: partially observed, noisy context (wingjepa/data/sensors.py): alpha and beta not measured, white
                    noise + offset per window of a small autopilot's sensors on the other past states; targets and
                    validation truth stay clean (validation context observed once, fixed draw). All modes.
+--noisy-targets 1: as on real flight logs, where the true state is never known: the same realistic sensor noise and
+                   offset (alpha, beta measured) on the past AND on the future states that the losses compare with,
+                   and on the validation windows. The JEPA targets encode measured windows; the state losses
+                   (prediction, MLP, physics head) are graded on measurements. Evaluation against the clean truth.
 --target-priv 1 (jepa): asymmetric JEPA, in the spirit of asymmetric actor-critic / RMA: the targets are encoded by
                    a separate target encoder that reads the clean future windows and every per-flight simulator
                    parameter (windows.privileged_params), with SIGReg on its latents too; the encoder (context)
@@ -235,6 +239,9 @@ def build_parser():
                     help="noise augmentation: max std (normalized units) of the noise added to the past states")
     ap.add_argument("--obs", choices=OBS_KINDS, default="none",
                     help="realistic: alpha, beta unmeasured and sensor noise on the past states (sensors.py)")
+    ap.add_argument("--noisy-targets", type=int, default=0,
+                    help="1: train as on real flight logs: realistic sensor noise + offset (sensors.py) on the past "
+                         "AND the future states (targets), validation measured the same way; no clean state anywhere")
     ap.add_argument("--target-priv", type=int, default=0,
                     help="1 (jepa mode): asymmetric JEPA, privileged target encoder (clean states + simulator "
                          "parameters)")
@@ -296,6 +303,8 @@ def resolve(ap, a):
             ap.error(f"{flag} applies to the jepa mode only")
     if not 0 <= a.target_window <= a.H:
         ap.error("--target-window must be between 0 (= --H) and --H")
+    if a.noisy_targets and (a.obs != "none" or a.input_noise > 0 or a.target_priv):
+        ap.error("--noisy-targets replaces --obs, --input-noise and --target-priv: use it alone")
     if a.correction != "free" and not physics:
         ap.error("--correction applies to the physics head only")
     if a.param_bound and a.correction != "param":
@@ -365,7 +374,14 @@ def main(argv=None):
     val_ac = torch.from_numpy(S_va.aircraft(vrows)).to(dev)
     std_s = torch.as_tensor(norm.std[:N_STATE], device=dev)
     val_clean = val_seq
-    if a.obs != "none":                   # validation context observed once (fixed draw), truth kept clean
+    if a.noisy_targets:                   # validation measured too (fixed draw): model selection without clean truth
+        g_state = torch.get_rng_state()
+        torch.manual_seed(10_000 + a.seed)
+        val_seq = val_seq.clone()
+        val_seq[:, :, :N_STATE] = observe_torch(val_seq[:, :, :N_STATE].cpu(), std_s.cpu(), mask=False).to(dev)
+        torch.set_rng_state(g_state)
+        val_clean = val_seq
+    elif a.obs != "none":                 # validation context observed once (fixed draw), truth kept clean
         g_state = torch.get_rng_state()
         torch.manual_seed(10_000 + a.seed)
         val_seq = val_seq.clone()
@@ -414,6 +430,10 @@ def main(argv=None):
             seq[:, :H, :N_STATE] += sig * torch.randn_like(seq[:, :H, :N_STATE])
         if a.obs != "none":                       # what the aircraft measures, past only
             seq[:, :H, :N_STATE] = observe_torch(seq[:, :H, :N_STATE], std_s)
+        if a.noisy_targets:                       # real flight logs: past and targets measured (one offset per window)
+            seq = seq.clone()
+            seq[:, :, :N_STATE] = observe_torch(seq[:, :, :N_STATE], std_s, mask=False)
+            clean = seq                           # no clean data: the JEPA targets encode measured windows too
         ac = torch.from_numpy(S_tr.aircraft(rows)).to(dev)
         return (seq, ac, clean) if keep_clean else (seq, ac)
 
@@ -465,7 +485,7 @@ def main(argv=None):
     # resume.pt existed are left out at their default, so that the runs started before can still resume
     machine = ("threads", "device", "compile", "checkpoint_min", "max_skip_streak")
     later = dict(param_bound=0.0, action_history=0, target_window=0, action_encoder=0, act_channels="4,4,8",
-                 obs="none", target_priv=0, train_frac=1.0,
+                 obs="none", target_priv=0, train_frac=1.0, noisy_targets=0,
                  lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", mlp_hidden="50,50",
                  context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0, lambda_inv=0.0, predictor="gru")
     key = json.dumps({k: v for k, v in vars(a).items() if k not in machine and later.get(k, object()) != v},

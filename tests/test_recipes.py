@@ -35,6 +35,10 @@ RECIPES = {   # run name -> (options after --mode, trunk run or None)
     "c_jepa_residual": ("c_jepa --head-kind residual", "jepa"),
     "c_jepa_affine": (f"c_jepa --prior {PRIOR}", "jepa_affine"),
     "c_jepa_param": (f"c_jepa --prior {PRIOR} --correction param --param-bound 1", "jepa"),
+    "mlp_nt": ("mlp_direct --mlp-hidden 50,50 --noisy-targets 1", None),
+    "a0_nt": ("a0 --noisy-targets 1", None),
+    "jepa_nt": ("jepa --noisy-targets 1", None),
+    "c_jepa_nt": (f"c_jepa --prior {PRIOR} --noisy-targets 1", "jepa_nt"),
 }
 # normalization around the advanced_plane cruise (15 m/s), so that the physics head integrates plausible states
 MEAN = np.array([15, 0.05, 0, 0, 0, 0, 0, 0.05, 0, 0, 0, 0, 0.25, 0, 0, 0], np.float32)

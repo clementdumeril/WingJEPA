@@ -22,11 +22,11 @@ from pathlib import Path
 
 import numpy as np
 
-FILE = re.compile(r"^robust_(?P<cond>.+)_s(?P<seed>\d+)(?P<ctrl>_ctrl)?\.json$")
+FILE = re.compile(r"^robust_(?P<cond>.+?)_s(?P<seed>\d+)(?P<ctrl>_ctrl|_nt)?\.json$")
 RUN = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)$")
 FAMILY_ORDER = ("clean", "gauss", "colored", "turb", "gust")
 ORDER = ("tecs", "mlp_advh", "mlpac_advh", "mlpn_advh", "a0_advh", "jepa_advh", "jepapi_advh", "jepaphys_advh", "cdirect_advh",
-         "a0pi_advh")
+         "a0pi_advh", "mlp_advnt", "a0_advnt", "jepa_advnt", "jepapi_advnt")
 SAME = ("n_train", "n_test", "seed", "duration", "noise", "noise_kind", "noise_rho", "turbulence", "gust", "samples",
         "horizon", "lam", "sigma", "smooth", "w_du", "noise_std_from", "config")
 
@@ -123,11 +123,16 @@ def open_loop(runs_dir, set_name):
             if not isinstance(v, dict):
                 continue
             for key, levels in v.items():
-                if key == "noise_robustness" or key.startswith("noise_robustness_"):
+                if key == "noise_realistic":                      # realistic sensors (sensors.py), x mult
+                    for lv, st in v[key]["levels"].items():
+                        tab[(g, "realistic")][mo][lv].append((st["state_norm_median"], st["position_m"].get("3")))
+                elif key == "noise_robustness" or key.startswith("noise_robustness_"):
                     kind = key[len("noise_robustness_"):] or "gauss"
                     for lv, st in levels.items():
                         tab[(g, kind)][mo][lv].append(st["median"])
     for (g, kind) in sorted(tab):
+        if kind == "realistic":
+            continue
         t = tab[(g, kind)]
         lvls = sorted({lv for mo in t for lv in t[mo]}, key=float)
         print(f"\n=== open loop, {g}, {kind} noise: median normalized state error over 1 s (mean +- std over seeds)")
@@ -137,6 +142,30 @@ def open_loop(runs_dir, set_name):
             print(f"{mo} ({n})".ljust(16) + "".join(ms(t[mo].get(lv, []), "{:.3f}").rjust(16) for lv in lvls))
 
 
+def realistic(runs_dir, set_name):
+    """Realistic sensor noise (eval_skyjepa --realistic-noise 1): white noise + offset of a small autopilot's
+    sensors on the past states, at 0, 1, 2, 4 times the nominal level; truth clean."""
+    tab = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))   # group -> model -> mult -> (state, pos 3 s)
+    for f in sorted(Path(runs_dir).glob(f"*_s[0-9]*/eval_skyjepa_{set_name}_robust.json")):
+        rm = RUN.match(f.parent.name)
+        mo = rm["model"] if rm else f.parent.name
+        for g, v in json.load(open(f)).items():
+            if isinstance(v, dict) and "noise_realistic" in v:
+                for lv, st in v["noise_realistic"]["levels"].items():
+                    tab[g][mo][lv].append((st["state_norm_median"], st["position_m"].get("3")))
+    for g in sorted(tab):
+        t = tab[g]
+        lvls = sorted({lv for mo in t for lv in t[mo]}, key=float)
+        print(f"\n=== open loop, {g}, realistic sensors (x nominal): median normalized state error over 1 s | "
+              f"position error at 3 s (m), mean +- std over seeds")
+        print("model".ljust(16) + "".join(f"x{lv}".rjust(26) for lv in lvls))
+        for mo in sorted(t, key=model_key):
+            n = max(len(t[mo][lv]) for lv in t[mo])
+            cells = [ms([x[0] for x in t[mo].get(lv, [])], "{:.3f}") + " | "
+                     + ms([x[1] for x in t[mo].get(lv, [])], "{:.2f}") for lv in lvls]
+            print(f"{mo} ({n})".ljust(16) + "".join(c.rjust(26) for c in cells))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="runs/closed_loop", help="directory of the robust_*.json files")
@@ -144,10 +173,13 @@ def main():
     ap.add_argument("--open-loop", action="store_true", help="also the open-loop tables (eval_skyjepa --tag _robust)")
     ap.add_argument("--runs", default="runs", help="directory of the runs (open loop)")
     ap.add_argument("--set", default="test_long")
+    ap.add_argument("--no-closed-loop", action="store_true", help="open-loop tables only")
     a = ap.parse_args()
-    closed_loop(a.dir, a.group)
+    if not a.no_closed_loop:
+        closed_loop(a.dir, a.group)
     if a.open_loop:
         open_loop(a.runs, a.set)
+        realistic(a.runs, a.set)
 
 
 if __name__ == "__main__":

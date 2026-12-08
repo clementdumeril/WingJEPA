@@ -22,11 +22,11 @@ from pathlib import Path
 
 import numpy as np
 
-FILE = re.compile(r"^robust_(?P<cond>.+?)_s(?P<seed>\d+)(?P<ctrl>_ctrl|_nt)?\.json$")
+FILE = re.compile(r"^robust_(?P<cond>.+?)_s(?P<seed>\d+)(?P<ctrl>_ctrl|_nt|_in)?\.json$")
 RUN = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)$")
 FAMILY_ORDER = ("clean", "gauss", "colored", "turb", "gust")
 ORDER = ("tecs", "mlp_advh", "mlpac_advh", "mlpn_advh", "a0_advh", "jepa_advh", "jepapi_advh", "jepaphys_advh", "cdirect_advh",
-         "a0pi_advh", "mlp_advnt", "a0_advnt", "jepa_advnt", "jepapi_advnt")
+         "a0pi_advh", "mlp_advnt", "a0_advnt", "jepa_advnt", "jepapi_advnt", "a0n_advh", "jepan_advh")
 SAME = ("n_train", "n_test", "seed", "duration", "noise", "noise_kind", "noise_rho", "turbulence", "gust", "samples",
         "horizon", "lam", "sigma", "smooth", "w_du", "noise_std_from", "config")
 

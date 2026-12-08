@@ -12,6 +12,12 @@ Per model, channel and state of interest, at 0.25, 0.5 and 1 s: median model and
 windows between model and true response, fraction of windows where they have the same sign. Units: deg, deg/s,
 m/s per 1 deg of surface or per 0.1 of throttle. Writes <model_dir>/command_response<tag>.json.
 
+--noise-kind gauss|realistic --noise s: the measured past states given to the model are noisy (the same noisy past
+for the +delta and -delta predictions, one fixed draw per aircraft group, the same for every model): gauss = i.i.d.
+Gaussian of s * std (std of --std-from, else each model's own), realistic = s times the sensor suite of
+wingjepa/data/sensors.py (alpha and beta measured too). The true response is unchanged. Use --tag to keep the
+clean file, e.g. --tag _gauss0.5.
+
 Usage: python scripts/command_response.py --data-dir data/data_advanced --config configs/data_advanced.yaml \
            --models runs/mlp_adv_s0 runs/jepa_adv_s0 runs/jepapi_adv_s0
 """
@@ -25,6 +31,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wingjepa.data.sensors import draw_np, observe_np  # noqa: E402
 from wingjepa.data.windows import N_STATE, STATE, aircraft_params, features, load_set  # noqa: E402
 from wingjepa.eval.io import DT, load_model, predict, starts  # noqa: E402
 from wingjepa.sim import common as sc  # noqa: E402
@@ -83,6 +90,9 @@ def main():
     ap.add_argument("--horizon-s", type=float, default=1.0)
     ap.add_argument("--max-rollouts", type=int, default=500, help="per aircraft group")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--noise-kind", choices=["gauss", "realistic"], default="gauss")
+    ap.add_argument("--noise", type=float, default=0.0, help="noise level on the measured past (0: clean)")
+    ap.add_argument("--std-from", default=None, help="run whose training std is the unit of the Gaussian noise")
     ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
@@ -97,6 +107,9 @@ def main():
     models = [(d, *load_model(d)) for d in a.models]
     Hm = max(c["H"] for _, _, c, _ in models)
     rng = np.random.default_rng(0)
+    std_common = None
+    if a.std_from:
+        std_common = np.asarray(json.load(open(Path(a.std_from) / "config.json"))["norm"]["std"][:N_STATE])
     test = meta["is_test_aircraft"].astype(bool)
     results = {d: {} for d, *_ in models}
     for gname, gm in (("avions_entrainement", ~test), ("avions_de_test", test)):
@@ -123,10 +136,22 @@ def main():
             up[:, :, c] += dlt
             dn[:, :, c] -= dlt
             truth[name] = (simulate(ac, Y0, up, wind, dt_sim) - simulate(ac, Y0, dn, wind, dt_sim)) / (2 * dlt)
+        if a.noise > 0:                       # one draw per group, own generator: the windows above are unchanged
+            nrng = np.random.default_rng(21)
+            real = draw_np(nrng, (len(seq), Hm, N_STATE)) if a.noise_kind == "realistic" else                 nrng.standard_normal((len(seq), Hm, N_STATE))
         for d, model, mc, norm in models:
             H = mc["H"]
             acp = P[f] if (mc.get("aircraft_input") or mc.get("head") == "physics") else None
             sq = seq[:, Hm - H:]
+            if a.noise > 0:
+                past = seq[:, :Hm, :N_STATE].astype(np.float64)
+                if a.noise_kind == "realistic":
+                    noisy = observe_np(past, norm.mean[:N_STATE], real, a.noise, mask=False)
+                else:
+                    std = norm.std[:N_STATE] if std_common is None else std_common
+                    noisy = past + a.noise * std * real
+                sq = sq.copy()
+                sq[:, :H, :N_STATE] = noisy[:, Hm - H:].astype(sq.dtype)
             res, line = {}, []
             for name, (c, dlt, unit, keys) in CHANNELS.items():
                 up, dn = sq.copy(), sq.copy()
@@ -145,6 +170,8 @@ def main():
             results[d][gname] = res
             print(f"   {Path(d).name:24s} " + "  ".join(line) + "   (model/true at 0.5 s, corr)")
     for d, r in results.items():
+        if a.noise > 0:
+            r["settings"] = dict(noise_kind=a.noise_kind, noise=a.noise, std_from=a.std_from)
         json.dump(r, open(Path(d) / f"command_response{a.tag}.json", "w"), indent=1)
 
 

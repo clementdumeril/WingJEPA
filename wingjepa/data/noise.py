@@ -22,6 +22,9 @@ import numpy as np
 
 KINDS = ("gauss", "bias", "colored", "dropout")
 ADDITIVE = ("gauss", "bias", "colored")
+# closed loop only: the realistic sensor suite of wingjepa/data/sensors.py (white noise + constant offset per flight,
+# physical units, alpha and beta measured too); the level is a multiple of its nominal noise, std is not used
+STEP_KINDS = KINDS + ("realistic",)
 
 
 def _check(kind, level=0.0, rho=0.0):
@@ -74,12 +77,21 @@ class SensorNoise:
     the same realization (offsets, AR(1) series, lost steps) whatever the controller."""
 
     def __init__(self, kind, level, std, rng, rho=0.95):
-        _check(kind, level, rho)
+        if kind == "realistic":
+            if level < 0:
+                raise ValueError(f"realistic noise level is a multiple of the nominal noise, got {level}")
+        else:
+            _check(kind, level, rho)
         self.kind, self.level, self.std, self.rng, self.rho = kind, level, std, rng, rho
         self.e = None                                    # bias or AR(1) value (n, d), held values for dropout
 
     def __call__(self, s):
         kind, rng = self.kind, self.rng
+        if kind == "realistic":
+            from wingjepa.data.sensors import REAL_BIAS, REAL_STD
+            if self.e is None:
+                self.e = rng.standard_normal(s.shape)        # offset of each flight and state, held
+            return s + self.level * (REAL_STD * rng.standard_normal(s.shape) + REAL_BIAS * self.e)
         if kind == "gauss":
             return s + self.level * self.std * rng.standard_normal(s.shape)
         if kind == "dropout":
@@ -101,4 +113,6 @@ class SensorNoise:
             d["rho"] = self.rho
         if self.kind == "dropout":
             d["p_drop"] = self.level
+        if self.kind == "realistic":
+            d["units"] = "multiple of the nominal realistic sensor noise (wingjepa/data/sensors.py)"
         return d

@@ -19,7 +19,9 @@ realization for all (fixed seed); altitude itself is measured without noise. --n
   gauss   (default): i.i.d. Gaussian of s * std (training statistics), as in training with --input-noise;
   bias   : constant offset of std s * std per flight and state, over the whole flight (warm-up included);
   colored: AR(1) per state, marginal std s * std, coefficient --noise-rho per 50 ms step;
-  dropout: s = probability that a measurement is lost (per step and state), the last received value is held.
+  dropout: s = probability that a measurement is lost (per step and state), the last received value is held;
+  realistic: the sensor suite of wingjepa/data/sensors.py (pitot 0.5 m/s, gyros 1 deg/s, attitude, alpha, beta
+           1 deg, climb rate 0.3 m/s, plus a constant offset per flight of half these stds), s = multiple of it.
 The settings are written in args.sensor_noise of the output.
 --noise-std-from RUN: the noise levels are in units of that run's training std (default: the first controller's),
 so that runs trained on different datasets are flown under the same physical noise.
@@ -48,7 +50,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_flights import make_aircraft  # noqa: E402
-from wingjepa.data.noise import KINDS, SensorNoise  # noqa: E402
+from wingjepa.data.noise import STEP_KINDS, SensorNoise  # noqa: E402
 from wingjepa.data.windows import N_CTRL, N_STATE  # noqa: E402
 from wingjepa.eval.io import load_model  # noqa: E402
 from wingjepa.sim import common as sc  # noqa: E402
@@ -332,7 +334,8 @@ def main():
     ap.add_argument("--gust", type=float, default=0.0, help="max gust amplitude per axis (m/s)")
     ap.add_argument("--noise", type=float, default=0.0,
                     help="sensor noise level, in std of each state (dropout: probability of a lost measurement)")
-    ap.add_argument("--noise-kind", default="gauss", choices=KINDS, help="sensor noise model (wingjepa/data/noise.py)")
+    ap.add_argument("--noise-kind", default="gauss", choices=STEP_KINDS,
+                    help="sensor noise model (wingjepa/data/noise.py); realistic: --noise = multiple of nominal")
     ap.add_argument("--noise-rho", type=float, default=0.95, help="AR(1) coefficient per step of the colored noise")
     ap.add_argument("--horizon", type=int, default=30, help="MPPI horizon (steps of 50 ms)")
     ap.add_argument("--samples", type=int, default=256)

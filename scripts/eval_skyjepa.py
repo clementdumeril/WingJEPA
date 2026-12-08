@@ -30,6 +30,9 @@ Options for the comparisons across datasets and the partially observed tests (al
     fixed draw), for the models trained with train_a.py --obs realistic; the truth stays clean.
   --z-ablation zero|shuffle: for the physics-head models only (others skipped), the latent read by the head is set
     to zero or shuffled across rollouts (same permutation for all its steps): how much the head uses the latent.
+  --hold-out DIR: instead of the models, evaluate the persistence baseline (every future state equals the last
+    measured one; H and the normalization of the first --models run) and write DIR/eval_skyjepa_<set><tag>.json:
+    what an open-loop score is worth when the model ignores the commands and predicts nothing.
 Kinematics: heading integrated from the predicted rates, air velocity rotated to north-east-up plus the last wind
 estimate held; truth from the simulator (north, east, altitude, heading).
 
@@ -71,6 +74,14 @@ def ablate_latent(model, how):
 
     model.latents = latents
     return model
+
+
+class HoldModel(torch.nn.Module):
+    """Persistence baseline: every predicted state equals the last measured one (normalized units)."""
+    latent = False
+
+    def predict_states(self, s, H, hold_wind=True, ac=None):
+        return s[:, H - 1:H, :N_STATE].expand(-1, s.shape[1] - H, -1).contiguous(), None
 
 
 def kinematics(states, psi0, wind_ne):
@@ -149,6 +160,7 @@ def main():
     ap.add_argument("--obs", choices=OBS_KINDS, default="none", help="realistic: partially observed rollouts")
     ap.add_argument("--z-ablation", choices=["none", "zero", "shuffle"], default="none",
                     help="physics-head models: latent read by the head zeroed or shuffled across rollouts")
+    ap.add_argument("--hold-out", default=None, help="evaluate the persistence baseline instead, written to this dir")
     ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
@@ -173,6 +185,11 @@ def main():
         groups = {"avions_entrainement": ~test, "avions_de_test": test}
     L, Ln = int(a.horizon_s / DT), int(a.noise_horizon_s / DT)
     models = [(d, *load_model(d)) for d in a.models]
+    if a.hold_out:                        # persistence baseline with the window length and units of the first run
+        _, _, cfg0, norm0 = models[0]
+        Path(a.hold_out).mkdir(parents=True, exist_ok=True)
+        json.dump(dict(mode="hold", H=cfg0["H"], norm_from=a.models[0]), open(Path(a.hold_out) / "config.json", "w"))
+        models = [(a.hold_out, HoldModel(), dict(H=cfg0["H"]), norm0)]
     if a.z_ablation != "none":
         skip = [d for d, _, cfg, _ in models if cfg.get("head") != "physics"]
         if skip:

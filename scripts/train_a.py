@@ -248,9 +248,13 @@ def build_parser():
     ap.add_argument("--train-frac", type=float, default=1.0,
                     help="fraction of the training and validation flights kept (nested subsets, fixed draw)")
     ap.add_argument("--out-scale", type=float, default=0.1, help="scale of the correction (coefficients)")
-    ap.add_argument("--head-kind", choices=["physics", "residual"], default="physics",
+    ap.add_argument("--head-kind", choices=["physics", "residual", "mlpu"], default="physics",
                     help="c_direct, c_jepa, jepa: physics head (with --prior), or its residual MLP control (same "
-                         "inputs and integration, no equations of motion, no prior)")
+                         "inputs and integration, no equations of motion, no prior); mlpu (c_jepa, jepa): MLP "
+                         "decoder that reads the latent and the commands")
+    ap.add_argument("--head-inputs", default="zsu",
+                    help="--head-kind residual: inputs read at each step, among z (latent), s (carried state), "
+                         "u (commands + wind): zsu (default), or the ablations zs, zu, su")
     ap.add_argument("--correction", choices=["free", "param"], default="free",
                     help="physics head: free forces at every step, or prior coefficients changed once per "
                          "prediction from z_0 (identification; needs a prior with structure)")
@@ -291,12 +295,19 @@ def resolve(ap, a):
     # jepa + --prior: JEPA trunk with the physics head (with --lambda-pred, the Newton-Euler state error also trains
     # the trunk in stage 1: physics-informed JEPA)
     residual = a.head_kind == "residual"
+    mlpu = a.head_kind == "mlpu"
     if residual and a.mode not in ("c_direct", "c_jepa", "jepa"):
         ap.error("--head-kind residual applies to the c_direct, c_jepa and jepa modes only")
-    if residual and a.prior:
-        ap.error("--head-kind residual uses no prior: drop --prior")
-    physics = not residual and (a.mode in ("c_direct", "c_jepa") or (a.mode == "jepa" and a.prior is not None))
-    a.head = "physics" if physics else ("residual" if residual else "mlp")
+    if mlpu and a.mode not in ("c_jepa", "jepa"):
+        ap.error("--head-kind mlpu applies to the c_jepa and jepa modes only")
+    if (residual or mlpu) and a.prior:
+        ap.error(f"--head-kind {a.head_kind} uses no prior: drop --prior")
+    if a.head_inputs != "zsu" and not residual:
+        ap.error("--head-inputs applies to --head-kind residual only")
+    if not a.head_inputs or set(a.head_inputs) - set("zsu") or len(set(a.head_inputs)) != len(a.head_inputs):
+        ap.error("--head-inputs: a subset of z, s, u without repeats, such as zsu, zs, zu or su")
+    physics = not (residual or mlpu) and (a.mode in ("c_direct", "c_jepa") or (a.mode == "jepa" and a.prior is not None))
+    a.head = "physics" if physics else ("residual" if residual else ("mlpu" if mlpu else "mlp"))
     for flag, k in (("--target-priv", "target_priv"), ("--lambda-pred", "lambda_pred"), ("--lambda-inv", "lambda_inv"),
                     ("--target-window", "target_window")):
         if getattr(a, k) and a.mode != "jepa":
@@ -486,7 +497,7 @@ def main(argv=None):
     machine = ("threads", "device", "compile", "checkpoint_min", "max_skip_streak")
     later = dict(param_bound=0.0, action_history=0, target_window=0, action_encoder=0, act_channels="4,4,8",
                  obs="none", target_priv=0, train_frac=1.0, noisy_targets=0,
-                 lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", mlp_hidden="50,50",
+                 lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", head_inputs="zsu", mlp_hidden="50,50",
                  context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0, lambda_inv=0.0, predictor="gru")
     key = json.dumps({k: v for k, v in vars(a).items() if k not in machine and later.get(k, object()) != v},
                      sort_keys=True, default=str)

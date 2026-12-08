@@ -16,6 +16,10 @@ Options aimed at the command response of the latent model (all off by default):
                       of the GRU: the command enters linearly, through a gain matrix read from the latent.
   target_window Ht    the JEPA targets encode only the last Ht states of each future window.
   head="residual"     control for the physics head: same inputs and integration, no equations of motion.
+                      head_inputs: the inputs it reads at each step, among z (latent), s (carried state) and
+                      u (commands + wind), default "zsu"; "zs", "zu", "su" are the ablations of each input.
+  head="mlpu"         MLP decoder that also reads the commands: state_{k+1} = MLP(z_{k+1}, u_k), no carried state,
+                      no start from the measured state (the black-box decoder with the commands put back).
   n_inv > 0           inverse-dynamics network g (training only, InverseDynamics): the command u_k read back from
                       the encoder latents of the true windows ending at k and k+1 and the previous command.
 """
@@ -157,18 +161,23 @@ class ResidualHead(nn.Module):
     state is s_{k+1} = s_k + out_scale * MLP(z_k, s_k, u_k). Separates what the physics head gains from Newton-Euler
     from what it gains from reading (s_k, u_k) and being re-anchored on the measured state."""
 
-    def __init__(self, z_dim=32, hidden=64, out_scale=0.1):
+    def __init__(self, z_dim=32, hidden=64, out_scale=0.1, inputs="zsu"):
         super().__init__()
-        self.out_scale = out_scale
-        self.net = nn.Sequential(nn.Linear(z_dim + N_STATE + N_CTRL + N_WIND, hidden), nn.GELU(),
+        if not inputs or set(inputs) - set("zsu") or len(set(inputs)) != len(inputs):
+            raise ValueError(f"head inputs {inputs!r}: a subset of z, s, u, such as zsu, zs, zu or su")
+        self.out_scale, self.inputs = out_scale, inputs
+        n_in = sum({"z": z_dim, "s": N_STATE, "u": N_CTRL + N_WIND}[c] for c in inputs)
+        self.net = nn.Sequential(nn.Linear(n_in, hidden), nn.GELU(),
                                  nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, N_STATE))
 
     def forward(self, zs, s0, U, ac=None):
         """zs (B, T, D): latents at the start of each step; s0 (B, 9): last observed state, normalized;
-        U (B, T, 7): normalized future inputs -> predicted states (B, T, 9), raw outputs (B, T, 9)."""
+        U (B, T, 7): normalized future inputs -> predicted states (B, T, 9), raw outputs (B, T, 9).
+        Only the inputs listed in self.inputs are read (the integration from s0 is always kept)."""
         s, out, raws = s0, [], []
         for k in range(U.shape[1]):
-            raw = self.net(torch.cat([zs[:, k], s, U[:, k]], -1))
+            x = dict(z=zs[:, k], s=s, u=U[:, k])
+            raw = self.net(torch.cat([x[c] for c in self.inputs], -1))
             s = s + self.out_scale * raw
             out.append(s)
             raws.append(raw)
@@ -240,7 +249,8 @@ class WorldModel(nn.Module):
 
     def __init__(self, z_dim=32, tcn_channels=(16, 16, 32), k=3, dilations=(1, 2, 4), dec_hidden=64,
                  n_ctx=0, head="mlp", prior=None, norm=None, out_scale=0.1, n_sub=1, act_channels=None, n_priv=0,
-                 predictor="gru", target_window=0, correction="free", param_bound=0.0, n_inv=0, ac_norm=None):
+                 predictor="gru", target_window=0, correction="free", param_bound=0.0, n_inv=0, ac_norm=None,
+                 head_inputs="zsu"):
         super().__init__()
         self.encoder = TCNEncoder(N_STATE, tcn_channels, k, dilations, z_dim, n_ctx)
         self.target_encoder = TCNEncoder(N_STATE, tcn_channels, k, dilations, z_dim, n_priv) if n_priv else None
@@ -254,14 +264,16 @@ class WorldModel(nn.Module):
         set_aircraft_norm(self, ac_norm)
         if head == "mlp":
             self.decoder = MLPDecoder(z_dim, dec_hidden)
+        elif head == "mlpu":
+            self.decoder = MLPDecoder(z_dim + N_CTRL + N_WIND, dec_hidden)
         elif head == "residual":
-            self.decoder = ResidualHead(z_dim, dec_hidden, out_scale)
+            self.decoder = ResidualHead(z_dim, dec_hidden, out_scale, head_inputs)
         elif head == "physics":
             from wingjepa.models.physics import PhysicsHead
             self.decoder = PhysicsHead(prior, norm.mean, norm.std, z_dim, dec_hidden, out_scale, n_sub,
                                        correction=correction, param_bound=param_bound)
         else:
-            raise ValueError(f"unknown head {head!r}: mlp, physics or residual")
+            raise ValueError(f"unknown head {head!r}: mlp, mlpu, physics or residual")
 
     def ctx(self, ac):
         """Aircraft parameters (B, 5) -> encoder input (aircraft_input)."""
@@ -297,6 +309,8 @@ class WorldModel(nn.Module):
         """Normalized predicted states (B, T, 9) and, for the physics head, raw outputs of the correction."""
         if self.head == "mlp":
             return self.decoder(zs), None
+        if self.head == "mlpu":                                       # z_{k+1} with the command applied from k
+            return self.decoder(torch.cat([zs, U], -1)), None
         zk = torch.cat([z0[:, None], zs[:, :-1]], 1)                 # latent at the start of each step
         return self.decoder(zk, seq[:, H - 1, :N_STATE], U, ac)
 
@@ -380,4 +394,4 @@ def model_from_config(cfg, prior=None):
                       predictor=cfg.get("predictor") or "gru", target_window=int(cfg.get("target_window") or 0),
                       correction=cfg.get("correction") or "free", param_bound=float(cfg.get("param_bound") or 0.0),
                       n_inv=INV_HIDDEN if float(cfg.get("lambda_inv") or 0) > 0 else 0,
-                      ac_norm=cfg.get("ac_norm"))
+                      ac_norm=cfg.get("ac_norm"), head_inputs=cfg.get("head_inputs") or "zsu")

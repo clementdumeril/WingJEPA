@@ -7,6 +7,8 @@ For each model and each aircraft group of the set:
   - compounding ratio CR_k = e_k(open-loop rollout) / e_k(teacher-forced), where the teacher-forced prediction of
     step t+k is the one-step prediction from the true window ending at t+k-1, and error growth
     ER_k = mean(e_k - e_{k-1}) (Fig. 6, Eqs. 29-30);
+  - the same normalized error for a predictor that always outputs the training mean of each state
+    (state_rmse_norm_mean_predictor): the level a rollout reaches when it no longer predicts anything;
   - temporal straightening (Fig. 7): mean cosine similarity of consecutive latent velocities z_{k+1} - z_k of the
     predicted latent trajectory, per rollout (mean and quartiles);
   - observation-noise robustness (Fig. 9): Gaussian noise of sigma * std added to the past states only, median over
@@ -279,6 +281,8 @@ def main():
                 position_rmse_m=rms(pos_e).tolist(), velocity_rmse_ms=rms(vel_e).tolist(),
                 attitude_rmse_deg=rms(att_e).tolist(), state_rmse_norm=rms(e_roll).tolist(),
                 state_rmse_norm_teacher_forced=rms(e_tf).tolist(),
+                state_rmse_norm_mean_predictor=rms(norm_err(np.broadcast_to(norm.mean[:N_STATE], true.shape),
+                                                            true, std)).tolist(),
                 compounding_ratio=(rms(e_roll) / np.maximum(rms(e_tf), 1e-9)).tolist(),
                 error_growth=np.r_[np.nan, np.mean(np.diff(e_roll, axis=1), 0)].tolist(),
                 straightening=dict(mean=float(straight.mean()), q25=float(np.percentile(straight, 25)),

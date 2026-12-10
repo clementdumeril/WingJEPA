@@ -21,6 +21,7 @@ from wingjepa.sim import advanced_plane  # noqa: E402
 from wingjepa.sim.common import (DA, DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, V, W, XN, YE,  # noqa: E402
                                  dcm_body_to_ned, load_config)
 from wingjepa.sim.pilot import LAT_NAMES, TECS, TYPE_NAMES, lateral, make_profiles  # noqa: E402
+from wingjepa.sim.storm import STORM_CHANNELS, Storm, radar_names  # noqa: E402
 from wingjepa.sim.wind import Wind  # noqa: E402
 
 CHANNELS = ["t", "u", "v", "w", "p", "q", "r", "phi", "theta", "psi", "north", "east", "h",
@@ -108,11 +109,22 @@ def simulate(rng, n, duration, n_test, cfg):
     lim, prot, lat_g = sim["limits"], pil["protection"], pil["lateral"]["gains"]
     up = sim.get("upset")                          # optional: recovery from an attitude far from trim
     ups = draw_upsets(rng, n, up) if up else None
+    # optional storm cells (storm section of the data config): own generator, drawn last, so a config without
+    # `storm` keeps its random sequence. Placed ahead of where each aircraft starts recording (straight trimmed
+    # flight during the warm-up, drifting with the mean wind)
+    st_cfg = cfg.get("storm")
+    storm = None
+    if st_cfg:
+        srng = np.random.default_rng(rng.integers(2**63))
+        t_rec = sim["warmup_s"]
+        p_rec = Y[:, [XN, YE]] + (V0[:, None] * np.stack([np.cos(psi0), np.sin(psi0)], 1) + wind.steady[:, :2]) * t_rec
+        storm = Storm(srng, n, st_cfg, p_rec, psi0, V0, wind.steady, t_rec, duration)
+    channels = CHANNELS + (STORM_CHANNELS + radar_names(st_cfg) if storm else [])
 
     alive = trim_ok.copy()
     t_dead = np.where(trim_ok, np.nan, -sim["warmup_s"])
     E_motor, prot_timer = np.zeros(n), np.zeros(n)
-    rec = np.zeros((n, K, len(CHANNELS)), np.float32)
+    rec = np.zeros((n, K, len(channels)), np.float32)
     held = np.c_[cmd0, thr0]                       # de, da, dr, throttle
     turb = np.zeros((n, 3))
     wind_est = wind.steady.copy()
@@ -121,6 +133,8 @@ def simulate(rng, n, duration, n_test, cfg):
     def gust_body(Y, t):
         Cbn = np.swapaxes(dcm_body_to_ned(Y[:, PHI], Y[:, TH], Y[:, PSI]), 1, 2)
         gn = wind.gust(t)
+        if storm is not None:
+            gn = gn + storm.wind(Y[:, XN], Y[:, YE], Y[:, H], t)
         return np.einsum("nij,nj->ni", Cbn, gn) + turb, gn
 
     for kk in range(K_warm + K):
@@ -198,10 +212,15 @@ def simulate(rng, n, duration, n_test, cfg):
                         **{c: F["C"][:, i] for i, c in enumerate(AERO)},
                         thrust=F["T"], P_motor=F["P_motor"], P_shaft=F["P_shaft"], E_motor=E_motor,
                         phi_ref=phi_ref, engine_off=eoff, open_loop=freeze, protect=protect, alive=alive)
-            rec[:, k, :] = np.stack([np.broadcast_to(cols[c], (n,)) for c in CHANNELS], 1)
+            rec[:, k, :len(CHANNELS)] = np.stack([np.broadcast_to(cols[c], (n,)) for c in CHANNELS], 1)
+            if storm is not None:
+                sw = storm.wind(Y[:, XN], Y[:, YE], Y[:, H], t)
+                rec[:, k, len(CHANNELS):len(CHANNELS) + 4] = np.c_[sw, storm.activity(Y[:, XN], Y[:, YE], t)]
+                rec[:, k, len(CHANNELS) + 4:] = storm.radar(Y[:, XN], Y[:, YE], Y[:, PSI], t)
 
         for _ in range(sub):
-            turb = wind.step_turbulence(ac.forces(Y, thr, gust_body(Y, t)[0])["Va"], Y[:, H], dt_sim)
+            turb = wind.step_turbulence(ac.forces(Y, thr, gust_body(Y, t)[0])["Va"], Y[:, H], dt_sim,
+                                        None if storm is None else storm.turbulence_w20(Y[:, XN], Y[:, YE], t))
             gb, gn = gust_body(Y, t)
             wind_est = wind.step_estimate(wind.steady + gn, dt_sim)
             Yn = ac.step(Y, cmd, thr, gb, wind.steady, dt_sim)
@@ -231,7 +250,9 @@ def simulate(rng, n, duration, n_test, cfg):
                 turb_level=wind.turb_level, t_dead=t_dead)
     if ups is not None:
         meta.update(upset=ups["on"], **{f"upset_{k}": v for k, v in ups.items() if k != "on"})
-    return rec, meta
+    if storm is not None:
+        meta.update(storm_cells=storm.mask.sum(1))
+    return rec, meta, channels
 
 
 def main():
@@ -251,7 +272,7 @@ def main():
     n_test = int(round(n * s.get("test_aircraft_fraction", 0.0)))
 
     t0 = time.time()
-    rec, meta = simulate(rng, n, s["duration_s"], n_test, cfg)
+    rec, meta, channels = simulate(rng, n, s["duration_s"], n_test, cfg)
     elapsed = time.time() - t0
 
     split = rng.choice(["train", "val", "test"], size=n, p=cfg["split"]) if a.set == "train" \
@@ -259,7 +280,7 @@ def main():
     out = Path(a.out or cfg["out_dir"]) / cfg["name"]
     out.mkdir(parents=True, exist_ok=True)
     stem = out / f"{a.set}_shard{a.shard:03d}"
-    np.savez_compressed(stem.with_suffix(".npz"), data=rec, channels=np.array(CHANNELS), split=split, **meta)
+    np.savez_compressed(stem.with_suffix(".npz"), data=rec, channels=np.array(channels), split=split, **meta)
 
     alive_end = rec[:, -1, CHANNELS.index("alive")] > 0.5
     summary = dict(config=a.config, set=a.set, shard=a.shard, seed=seed, n_flights=n,

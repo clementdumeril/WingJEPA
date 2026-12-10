@@ -62,13 +62,14 @@ class Wind:
         x1n, x2n = x1 + dt * x2, x2 + dt * (-x1 - 2 * T * x2 + eta) / T**2
         return x1n, x2n, x1n + np.sqrt(3) * T * x2n
 
-    def step_turbulence(self, Va, h, dt):
-        """Advance the turbulence by one step; returns (n, 3) in body axes."""
+    def step_turbulence(self, Va, h, dt, w20_extra=None):
+        """Advance the turbulence by one step; returns (n, 3) in body axes. w20_extra (n,), m/s: added to the
+        flight's W20 (storm cells, wingjepa/sim/storm.py)."""
         Va = np.maximum(Va, 5.0)
         h_ft = np.clip(h, 10.0, 300.0) / FT
         k = 0.177 + 0.000823 * h_ft
         L_u, L_w = h_ft / k**1.2 * FT, h_ft * FT
-        sig_w = 0.1 * self.w20
+        sig_w = 0.1 * (self.w20 if w20_extra is None else self.w20 + w20_extra)
         sig_u = sig_w / k**0.4
         a = np.exp(-Va * dt / L_u)
         self.u_g = a * self.u_g + sig_u * np.sqrt(1 - a**2) * self.rng.standard_normal(self.n)

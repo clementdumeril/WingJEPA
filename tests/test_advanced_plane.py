@@ -200,7 +200,7 @@ def test_generator_switch_end_to_end():
     cwd = os.getcwd()
     os.chdir(ROOT)                                  # the data config names the aircraft config relative to the root
     try:
-        rec, meta = simulate(np.random.default_rng(1), 4, 3.0, 2, cfg)
+        rec, meta, _ = simulate(np.random.default_rng(1), 4, 3.0, 2, cfg)
     finally:
         os.chdir(cwd)
     assert rec.shape == (4, 60, len(CHANNELS)) and np.isfinite(rec).all()

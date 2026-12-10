@@ -16,18 +16,18 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from wingjepa.data.windows import N_CTRL, N_STATE, N_WIND
+from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE, N_WIND
 from wingjepa.models.jepa import WorldModel, aircraft_input, set_aircraft_norm
 
 
 class MLPDirect(nn.Module):
     latent = False
 
-    def __init__(self, H, hidden=(50, 50), n_ctx=0, ac_norm=None):
+    def __init__(self, H, hidden=(50, 50), n_ctx=0, ac_norm=None, n_env=0):
         super().__init__()
-        self.H, self.n_ctx, self.head = H, n_ctx, "mlp_direct"
+        self.H, self.n_ctx, self.n_env, self.head = H, n_ctx, n_env, "mlp_direct"
         self.receptive_field = H
-        n = H * (N_STATE + N_CTRL) + N_CTRL + N_WIND + n_ctx
+        n = H * (N_STATE + N_CTRL) + N_CTRL + N_WIND + n_ctx + n_env
         layers = []
         for h in hidden:
             layers += [nn.Linear(n, h), nn.GELU()]
@@ -42,7 +42,8 @@ class MLPDirect(nn.Module):
     @classmethod
     def from_config(cls, cfg):
         hidden = tuple(int(x) for x in str(cfg.get("mlp_hidden") or "50,50").split(","))
-        return cls(cfg["H"], hidden, n_ctx=5 if cfg.get("aircraft_input") else 0, ac_norm=cfg.get("ac_norm"))
+        return cls(cfg["H"], hidden, n_ctx=5 if cfg.get("aircraft_input") else 0, ac_norm=cfg.get("ac_norm"),
+                   n_env=int(cfg.get("n_env") or 0))
 
     future_inputs = staticmethod(WorldModel.future_inputs)
 
@@ -64,6 +65,8 @@ class MLPDirect(nn.Module):
         # commands that led to each state: the one of step i-1 for state i (zero before the window)
         cmd = F.pad(seq[:, :-1, N_STATE:N_STATE + N_CTRL], (0, 0, 1, 0))
         c = self.ctx(ac)
+        if self.n_env:      # radar image of the last past step, held over the rollout (the future one is unknown)
+            c = seq[:, H - 1, N_FEAT:] if c is None else torch.cat([c, seq[:, H - 1, N_FEAT:]], -1)
         win, out = seq[:, :H, :N_STATE], []
         for k in range(U.shape[1]):
             s = self.step(win, cmd[:, k:k + H], U[:, k], c)

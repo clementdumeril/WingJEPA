@@ -89,3 +89,45 @@ def test_generate_flights_with_storm():
     assert np.isfinite(rec).all() and "storm_cells" in meta
     rad = rec[:, :, ch.index("radar_r0_b00"):]
     assert rad.min() >= 0 and rad.max() <= 1
+
+
+def _models(n_env):
+    import torch
+    from wingjepa.data.windows import Normalizer
+    from wingjepa.models.mlp_direct import MLPDirect
+    from wingjepa.models.jepa import WorldModel
+    torch.manual_seed(0)
+    norm = Normalizer(np.zeros(16), np.ones(16))
+    mlp = MLPDirect(11, n_env=n_env)
+    for p in mlp.parameters():              # untrained MLP outputs zero: give it weights
+        torch.nn.init.normal_(p, std=0.1)
+    wm = WorldModel(z_dim=24, tcn_channels=(8, 8, 16), act_channels=(4, 4, 8), norm=norm, n_env=n_env)
+    return mlp, wm
+
+
+def test_radar_models_read_the_radar_blind_ones_ignore_it():
+    import torch
+    n_env, H, T = 96, 11, 6
+    seq = torch.randn(5, H + T, 16)
+    rad = torch.rand(5, H + T, n_env)
+    seq_r, seq_r2 = torch.cat([seq, rad], -1), torch.cat([seq, torch.rand_like(rad)], -1)
+    with torch.no_grad():
+        for m in _models(0):                # blind: same prediction with or without radar channels
+            assert torch.allclose(m.predict_states(seq, H)[0], m.predict_states(seq_r, H)[0])
+        mlp, wm = _models(n_env)
+        for m in (mlp, wm):                 # radar models: the prediction depends on the radar
+            assert not torch.allclose(m.predict_states(seq_r, H)[0], m.predict_states(seq_r2, H)[0])
+        # the MLP and the encoder read the last past image only; the JEPA targets read each target step's image
+        late = seq_r.clone()
+        late[:, H:, 16:] = torch.rand(5, T, n_env)
+        assert torch.allclose(mlp.predict_states(seq_r, H)[0], mlp.predict_states(late, H)[0])
+        assert torch.allclose(wm.predict_states(seq_r, H)[0], wm.predict_states(late, H)[0])
+        assert not torch.allclose(wm.target_latents(seq_r, H), wm.target_latents(late, H))
+
+
+def test_normalizer_passes_the_radar_through():
+    from wingjepa.data.windows import Normalizer
+    norm = Normalizer(np.arange(16.0), np.full(16, 2.0))
+    X = np.random.default_rng(0).random((3, 4, 16 + 96)).astype(np.float32)
+    Y = norm(X)
+    assert np.allclose(Y[..., :16], (X[..., :16] - np.arange(16.0)) / 2) and np.array_equal(Y[..., 16:], X[..., 16:])

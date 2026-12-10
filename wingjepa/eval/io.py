@@ -22,7 +22,8 @@ def load_model(d):
 
 @torch.no_grad()
 def predict(model, norm, seq, H, hold_wind, ac=None, batch=512):
-    """seq : (N, H+L, 16) unnormalized, ac : (N, 5) aircraft -> predicted states (N, L, 9) unnormalized."""
+    """seq : (N, H+L, 16 [+ radar]) unnormalized, ac : (N, 5) aircraft -> predicted states (N, L, 9) unnormalized.
+    The radar channels after the 16 quantities are read by the models trained with --env radar only."""
     out = []
     for i in range(0, len(seq), batch):
         s = torch.from_numpy(norm(seq[i:i + batch]))

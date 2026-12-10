@@ -52,7 +52,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wingjepa.data.noise import KINDS, corrupt, draw  # noqa: E402
 from wingjepa.data.sensors import OBS_KINDS, REAL_BIAS, REAL_STD, draw_np, observe_np  # noqa: E402
-from wingjepa.data.windows import N_STATE, STATE, aircraft_params, features, load_set, split_mask  # noqa: E402
+from wingjepa.data.windows import N_STATE, STATE, aircraft_params, env_features, features, load_set, split_mask  # noqa: E402
 from wingjepa.eval.io import DT, load_model, predict, starts  # noqa: E402
 
 DEG = 180 / np.pi
@@ -175,9 +175,12 @@ def main():
 
     data, ch, meta = load_set(a.data_dir, a.set)
     X, alive, _ = features(data, ch)
+    storm = "storm_act" in ch             # storm data set: radar appended (read by the --env radar models only)
+    if storm:
+        X = np.concatenate([X, env_features(data, ch)], -1)
     P = aircraft_params(meta)
     raw = {k: data[:, :, ch.index(k)].astype(np.float64)
-           for k in ("psi", "north", "east", "h", "wind_n_est", "wind_e_est")}
+           for k in ("psi", "north", "east", "h", "wind_n_est", "wind_e_est") + (("storm_d", "storm_act") if storm else ())}
     if (meta["split"] == "train").any():
         groups = {"vols_de_test": split_mask(meta, "test")}
     else:
@@ -224,11 +227,19 @@ def main():
         real_rn = draw_np(np.random.default_rng(12), past.shape) if a.realistic_noise else None
         print(f"\n== {gname}: {len(st)} rollouts of {a.horizon_s:g} s")
 
-        def physical(pred):
+        def physical(pred, alt=False):
             psi, vel = kinematics(pred, psi0, wind)
             pos = pos0[:, None] + np.cumsum(vel, 1) * DT
-            return (np.linalg.norm(pos - pos_true, axis=-1), np.linalg.norm(vel - vel_true, axis=-1),
-                    attitude_error(pred, true, psi, psi_true))
+            out = (np.linalg.norm(pos - pos_true, axis=-1), np.linalg.norm(vel - vel_true, axis=-1),
+                   attitude_error(pred, true, psi, psi_true))
+            return out + (np.abs(pos[..., 2] - pos_true[..., 2]),) if alt else out
+
+        if storm:   # rollouts in a cell (storm vertical wind > 1 m/s within 3 s) and in calm air (no activity)
+            k3 = min(L, int(3 / DT))
+            w_max = np.abs(raw["storm_d"][f[:, None], idx[:, :k3]]).max(1)
+            in_storm = w_max > 1.0
+            calm = raw["storm_act"][f[:, None], idx[:, :k3]].max(1) < 0.05
+            print(f"   storm split: {in_storm.sum()} rollouts in a cell, {calm.sum()} in calm air")
 
         for d, model, cfg, norm in models:
             H = cfg["H"]
@@ -245,6 +256,13 @@ def main():
             tf = np.stack([predict(model, norm, sq[:, k:k + H + 1], H, True, ac)[:, 0] for k in range(L)], 1)
             e_tf = norm_err(tf.astype(np.float64), true, std)
             pos_e, vel_e, att_e = physical(pred)
+            if storm:
+                alt_e = physical(pred, alt=True)[3]
+                split = {}
+                for nm, m in (("cellule", in_storm), ("calme", calm)):
+                    split[nm] = dict(n=int(m.sum()), position_rmse_m=rms(pos_e[m]).tolist(),
+                                     altitude_rmse_m=rms(alt_e[m]).tolist(),
+                                     state_rmse_norm=rms(e_roll[m]).tolist()) if m.any() else dict(n=0)
             straight = straightening(model, norm, sq, H, ac) if getattr(model, "latent", True) else np.full(1, np.nan)
             robust = {}
             for kind, real in reals.items():
@@ -266,6 +284,8 @@ def main():
                 straightening=dict(mean=float(straight.mean()), q25=float(np.percentile(straight, 25)),
                                    q75=float(np.percentile(straight, 75))),
                 noise_robustness=robust["gauss"])
+            if storm:
+                res["storm"] = split
             if real_rn is not None:               # realistic sensor noise, physical units
                 rr, ks = {}, [int(round(t / DT)) - 1 for t in REPORT_S if int(round(t / DT)) <= L]
                 for mult in REAL_MULTS:

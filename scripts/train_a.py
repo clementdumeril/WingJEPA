@@ -53,6 +53,11 @@ Options aimed at the command response of the latent model (default: off, the beh
 --correction param (physics head): identification head, the 38 prior coefficients are changed once per prediction
                    from z_0 (models/physics.py); --param-bound B bounds each change to +-B scales. Needs a prior
                    with structure (with the null prior the coefficients cannot move).
+--env radar:       storm data (configs/data_storm.yaml): the onboard radar image of each step is appended to the 16
+                   quantities. MLP: the last past image is an input, held over the rollout. jepa / a0 / c_direct: a
+                   small encoder (models/jepa.py EnvEncoder, --env-dim features) joins it to the state encoder's
+                   context, so z carries the storm ahead; the JEPA targets encode each target step's own image.
+                   c_jepa takes it from its trunk.
 Training horizon: from --T steps at the start up to --T-max steps (linear curriculum reached at
 --curriculum-frac of the training); validation always uses --T-max.
 The best weights on the validation flights are kept.
@@ -88,7 +93,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wingjepa.data.sensors import OBS_KINDS, observe_torch  # noqa: E402
 from wingjepa.data.windows import (FEATURES, N_CTRL, N_STATE, Normalizer, WindowSampler, aircraft_params,  # noqa: E402
-                                   features, load_set, privileged_params, split_mask)
+                                   env_features, features, load_set, privileged_params, split_mask)
 from wingjepa.models.jepa import model_from_config, sigreg  # noqa: E402
 
 MODES = ["jepa", "a0", "c_direct", "c_jepa", "mlp_direct"]
@@ -223,6 +228,9 @@ def build_parser():
     ap.add_argument("--lambda-inv", type=float, default=0.0,
                     help="jepa: weight of the inverse-dynamics loss in stage 1 (command u_k read back from the "
                          "encoder latents of the true windows ending at k and k+1 and from u_{k-1}); 0 = off")
+    ap.add_argument("--env", choices=["none", "radar"], default="none",
+                    help="environment input: none, or the onboard radar image (storm data sets)")
+    ap.add_argument("--env-dim", type=int, default=16, help="--env radar, latent models: radar encoder output size")
     ap.add_argument("--T", type=int, default=20, help="training horizon at the start (steps of 0.05 s)")
     ap.add_argument("--T-max", type=int, default=None, help="final horizon (default: --T, no curriculum)")
     ap.add_argument("--curriculum-frac", type=float, default=0.5)
@@ -314,6 +322,8 @@ def resolve(ap, a):
             ap.error(f"{flag} applies to the jepa mode only")
     if not 0 <= a.target_window <= a.H:
         ap.error("--target-window must be between 0 (= --H) and --H")
+    if a.env != "none" and a.target_priv:
+        ap.error("--env and --target-priv both append columns to the context: use one of them")
     if a.noisy_targets and (a.obs != "none" or a.input_noise > 0 or a.target_priv):
         ap.error("--noisy-targets replaces --obs, --input-noise and --target-priv: use it alone")
     if a.correction != "free" and not physics:
@@ -330,7 +340,7 @@ def resolve(ap, a):
         if not a.trunk:
             ap.error("--trunk is required for the c_jepa mode")
         trunk_cfg = json.load(open(Path(a.trunk) / "config.json"))
-        for k in ("H", "z_dim", "channels", "dilations", "aircraft_input"):     # trunk architecture
+        for k in ("H", "z_dim", "channels", "dilations", "aircraft_input", "env", "env_dim"):   # trunk architecture
             setattr(a, k, trunk_cfg.get(k, getattr(a, k)))
         a.action_encoder = trunk_cfg.get("action_encoder", 0)
         a.act_channels = trunk_cfg.get("act_channels", a.act_channels)
@@ -355,6 +365,9 @@ def main(argv=None):
 
     data, ch, meta = load_set(a.data_dir, a.set)
     X, alive, _ = features(data, ch)
+    E = env_features(data, ch) if a.env == "radar" else None
+    a.n_env = 0 if E is None else E.shape[-1]
+    del data
     P = aircraft_params(meta)
     tr, va = split_mask(meta, "train", a.seed), split_mask(meta, "val", a.seed)
     if a.train_frac < 1:                  # nested subsets: one fixed permutation, its first flights kept
@@ -377,6 +390,9 @@ def main(argv=None):
         ac_norm = (trunk_cfg.get("ac_norm") if trunk_cfg else
                    dict(mean=Ptr.mean(0).tolist(), std=np.maximum(Ptr.std(0), 1e-6).tolist()))
     Xn = norm(X)
+    if E is not None:                     # radar image after the 16 quantities, kept in [0, 1]
+        Xn = np.concatenate([Xn, E], -1)
+        del E
     T_max = a.T_max or a.T
     S_tr = WindowSampler(Xn[tr], alive[tr], a.H, T_max, seed=a.seed, P=P[tr])
     S_va = WindowSampler(Xn[va], alive[va], a.H, T_max, seed=a.seed + 1, P=P[va])
@@ -418,6 +434,8 @@ def main(argv=None):
         trunk.load_state_dict(torch.load(Path(a.trunk) / "model.pt", map_location="cpu"))
         model.encoder.load_state_dict(trunk.encoder.state_dict())
         model.predictor.load_state_dict(trunk.predictor.state_dict())
+        if model.env is not None:
+            model.env.load_state_dict(trunk.env.state_dict())
     print(f"parameters: {model.n_params()} (total {sum(model.n_params().values())}); "
           f"encoder receptive field {getattr(model, 'encoder', model).receptive_field} steps for H = {a.H}",
           flush=True)
@@ -498,7 +516,8 @@ def main(argv=None):
     later = dict(param_bound=0.0, action_history=0, target_window=0, action_encoder=0, act_channels="4,4,8",
                  obs="none", target_priv=0, train_frac=1.0, noisy_targets=0,
                  lambda_phys=0.0, lambda_pred=0.0, input_noise=0.0, oracle_params=0, head_kind="physics", head_inputs="zsu", mlp_hidden="50,50",
-                 context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0, lambda_inv=0.0, predictor="gru")
+                 context_dim=0, context_channels="8,8,16", id_jepa=0.0, id_gap_s=2.0, lambda_inv=0.0, predictor="gru",
+                 env="none", env_dim=16, n_env=0)
     key = json.dumps({k: v for k, v in vars(a).items() if k not in machine and later.get(k, object()) != v},
                      sort_keys=True, default=str)
     resume = Resume(out / "resume.pt", a.checkpoint_min, key, [model], S_tr, log)
@@ -517,6 +536,8 @@ def main(argv=None):
 
     trunk_params = (list(model.encoder.parameters()) + list(model.predictor.parameters())
                     if getattr(model, "latent", True) else [])
+    if getattr(model, "env", None) is not None:
+        trunk_params += list(model.env.parameters())
     if getattr(model, "target_encoder", None) is not None:
         trunk_params += list(model.target_encoder.parameters())
     if a.mode == "jepa":

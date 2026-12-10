@@ -18,6 +18,7 @@ CONTROLS = ["de_cmd", "da_cmd", "dr_cmd", "dt_cmd"]
 WIND = ["wind_along", "wind_cross", "wind_down"]
 FEATURES = STATE + CONTROLS + WIND
 N_STATE, N_CTRL, N_WIND = len(STATE), len(CONTROLS), len(WIND)
+N_FEAT = N_STATE + N_CTRL + N_WIND      # quantities per step; environment channels (radar), if any, come after them
 # known aircraft parameters (weighing, pendulum test), given to the v2 models and to the model C equations
 AIRCRAFT = ["mass", "Ixx", "Iyy", "Izz", "Ixz"]
 
@@ -53,6 +54,15 @@ def features(data, ch, dt=0.05):
     alive[:, 1:] &= alive[:, :-1]
     alive[:, 0] = False
     return X, alive, c["h"].astype(np.float32)
+
+
+def env_features(data, ch):
+    """Onboard radar image of each step (n, K, n_env) float32, in recorded order (wingjepa/sim/storm.py,
+    radar_names), values in [0, 1]: the environment input of the models trained with --env radar."""
+    idx = [i for i, k in enumerate(ch) if str(k).startswith("radar_")]
+    if not idx:
+        raise ValueError("no radar channel in this data set: generate it with a config that has a storm section")
+    return data[:, :, idx].astype(np.float32)
 
 
 # per-flight randomization factors in the metadata of every set (motor power factor, CG shift, aerodynamic scale
@@ -108,7 +118,13 @@ class Normalizer:
         return cls(v.mean(0), np.maximum(v.std(0), 1e-6))
 
     def __call__(self, X):
-        return (X - self.mean) / self.std
+        """Standardize the 16 quantities; channels after them (radar image, already in [0, 1]) pass unchanged."""
+        n = len(self.mean)
+        if X.shape[-1] == n:
+            return (X - self.mean) / self.std
+        out = X.astype(np.float32, copy=True)
+        out[..., :n] = (X[..., :n] - self.mean) / self.std
+        return out
 
     def state_inverse(self, S):
         return S * self.std[:N_STATE] + self.mean[:N_STATE]

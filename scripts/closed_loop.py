@@ -51,10 +51,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_flights import make_aircraft  # noqa: E402
 from wingjepa.data.noise import STEP_KINDS, SensorNoise  # noqa: E402
-from wingjepa.data.windows import N_CTRL, N_STATE  # noqa: E402
+from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE  # noqa: E402
 from wingjepa.eval.io import load_model  # noqa: E402
 from wingjepa.sim import common as sc  # noqa: E402
 from wingjepa.sim.pilot import TECS, lateral  # noqa: E402
+from wingjepa.sim.storm import Storm, radar_names  # noqa: E402
 from wingjepa.sim.wind import Wind  # noqa: E402
 
 DT = 0.05
@@ -80,7 +81,7 @@ class Flights:
     """Batch of simulated aircraft, stepped at 20 Hz (RK4 at cfg sim.dt inside)."""
 
     def __init__(self, cfg, n_train, n_test, seed, duration, turbulence, gust, noise, std_state,
-                 noise_kind="gauss", noise_rho=0.95):
+                 noise_kind="gauss", noise_rho=0.95, storm_prob=None):
         self.cfg, sim = cfg, cfg["sim"]
         p = sc.load_config(cfg["aircraft"]["config"])
         self.p, self.lim = p, sim["limits"]
@@ -110,11 +111,34 @@ class Flights:
         self.t = 0.0
         self.h_prev = self.Y[:, sc.H].copy()
         self.thr = self.thr0.copy()
+        # storm cells (config with a storm section; storm_prob overrides its fraction of flights): own generator,
+        # placed ahead of where each aircraft ends the warm-up (straight trimmed flight under TECS)
+        self.storm = None
+        if cfg.get("storm") and storm_prob != 0:
+            st = dict(cfg["storm"], **({} if storm_prob is None else {"prob": float(storm_prob)}))
+            t_rec = sim["warmup_s"]
+            p_rec = self.Y[:, [sc.XN, sc.YE]] + (self.V0[:, None] * np.stack([np.cos(psi0), np.sin(psi0)], 1)
+                                                + self.wind.steady[:, :2]) * t_rec
+            self.storm = Storm(np.random.default_rng(seed + 4), n, st, p_rec, psi0, self.V0, self.wind.steady,
+                               t_rec, duration)
+        self.n_env = len(radar_names(cfg["storm"])) if self.storm is not None else 0
 
     def gust_body(self, Y, t):
         Cbn = np.swapaxes(sc.dcm_body_to_ned(Y[:, sc.PHI], Y[:, sc.TH], Y[:, sc.PSI]), 1, 2)
         gn = self.wind.gust(t)
+        if self.storm is not None:
+            gn = gn + self.storm.wind(Y[:, sc.XN], Y[:, sc.YE], Y[:, sc.H], t)
         return np.einsum("nij,nj->ni", Cbn, gn) + self.turb, gn
+
+    def environment(self):
+        """Radar image (n, n_env) seen now (noisy), storm vertical wind at the aircraft (n,) and activity (n,);
+        empty arrays without storm."""
+        if self.storm is None:
+            z = np.zeros(self.n)
+            return np.zeros((self.n, 0), np.float32), z, z
+        Y, st = self.Y, self.storm
+        return (st.radar(Y[:, sc.XN], Y[:, sc.YE], Y[:, sc.PSI], self.t),
+                st.wind(Y[:, sc.XN], Y[:, sc.YE], Y[:, sc.H], self.t)[:, 2], st.activity(Y[:, sc.XN], Y[:, sc.YE], self.t))
 
     def measure(self):
         """True and measured (noisy) state features (n, 9), wind features (n, 3), altitude (n,)."""
@@ -139,8 +163,10 @@ class Flights:
         self.h_prev = self.Y[:, sc.H].copy()
         self.thr = thr
         for _ in range(self.sub):
+            extra = None if self.storm is None else self.storm.turbulence_w20(self.Y[:, sc.XN], self.Y[:, sc.YE], self.t)
             self.turb = self.wind.step_turbulence(
-                self.ac.forces(self.Y, thr, self.gust_body(self.Y, self.t)[0])["Va"], self.Y[:, sc.H], self.dt_sim)
+                self.ac.forces(self.Y, thr, self.gust_body(self.Y, self.t)[0])["Va"], self.Y[:, sc.H], self.dt_sim,
+                extra)
             gb, gn = self.gust_body(self.Y, self.t)
             self.wind_est = self.wind.step_estimate(self.wind.steady + gn, self.dt_sim)
             Yn = self.ac.step(self.Y, cmd, thr, gb, self.wind.steady, self.dt_sim)
@@ -197,6 +223,8 @@ class MPPIController:
                 print(f"compile_step failed ({e}), running uncompiled", flush=True)
         self.mean = torch.tensor(norm.mean, device=dev)
         self.std = torch.tensor(norm.std, device=dev)
+        if int(cfg.get("n_env") or 0) and not fl.n_env:
+            raise SystemExit(f"{run_dir} reads the radar: fly it with a storm config (configs/data_storm.yaml)")
         self.n, self.N, self.T = fl.n, a.samples, a.horizon
         self.lo = torch.tensor(list(fl.p["act_min"]) + [0.0], device=dev, dtype=torch.float32)
         self.hi = torch.tensor(list(fl.p["act_max"]) + [1.0], device=dev, dtype=torch.float32)
@@ -222,16 +250,17 @@ class MPPIController:
 
     @torch.no_grad()
     def __call__(self, s, h, h_ref, V_ref, phi_ref, hist, u_prev):
-        """hist (n, H, 16) measured features (last row = now, its command slot overwritten here)."""
+        """hist (n, H, 16 [+ radar]) measured features (last row = now, its command slot overwritten here)."""
         n, N, T, H, dev = self.n, self.N, self.T, self.H, self.dev
         Uc = torch.minimum(torch.maximum(self.U[:, None] + self.noise(), self.lo), self.hi)     # (n, N, T, 4)
         past = torch.from_numpy(hist[:, -H:].astype(np.float32)).to(dev)
         seq = torch.zeros(n, N, H + T, past.shape[-1], device=dev)
         seq[:, :, :H] = past[:, None]
-        seq[:, :, H:, N_STATE + N_CTRL:] = past[:, None, -1:, N_STATE + N_CTRL:]               # wind held
+        seq[:, :, H:, N_STATE + N_CTRL:N_FEAT] = past[:, None, -1:, N_STATE + N_CTRL:N_FEAT]     # wind held
         seq[:, :, H - 1:H + T - 1, N_STATE:N_STATE + N_CTRL] = Uc
         seq[:, :, H + T - 1, N_STATE:N_STATE + N_CTRL] = Uc[:, :, -1]
-        seqn = ((seq - self.mean) / self.std).reshape(n * N, H + T, -1)
+        seq[:, :, :, :N_FEAT] = (seq[:, :, :, :N_FEAT] - self.mean) / self.std   # radar channels stay in [0, 1]
+        seqn = seq.reshape(n * N, H + T, -1)
         S = self.model.predict_states(seqn, H, True, self.ac)[0] * self.std[:N_STATE] + self.mean[:N_STATE]
         Va, al, be, p, q, r, ph, th, hd = S.reshape(n, N, T, N_STATE).unbind(-1)
         tt = lambda x: torch.as_tensor(np.asarray(x, np.float32), device=dev)[:, None, None]
@@ -258,14 +287,14 @@ class MPPIController:
 
 def run(name, a, cfg, std_state, H_hist, dev):
     fl = Flights(cfg, a.n_train, a.n_test, a.seed, a.duration, a.turbulence, a.gust, a.noise, std_state,
-                 a.noise_kind, a.noise_rho)
+                 a.noise_kind, a.noise_rho, a.storm_prob)
     warm_ctrl = TecsController(fl, cfg)
     ctrl = warm_ctrl if name == "tecs" else MPPIController(name, fl, a, dev)
     n, K = fl.n, fl.K
-    hist = np.zeros((n, H_hist, 16))
+    hist = np.zeros((n, H_hist, N_FEAT + fl.n_env))
     u_prev = np.c_[fl.cmd0, fl.thr0]
     keys = ["h", "h_ref", "Va", "V_ref", "phi", "phi_ref", "alpha", "beta", "de", "da", "dr", "thr",
-            "north", "east", "theta", "psi"]
+            "north", "east", "theta", "psi"] + (["storm_d", "storm_act"] if fl.storm is not None else [])
     tr = {k: np.full((n, K), np.nan, np.float32) for k in keys}
     alive_t = np.zeros((n, K), bool)
     t0 = time.time()
@@ -273,8 +302,9 @@ def run(name, a, cfg, std_state, H_hist, dev):
         k = kk - fl.warm
         s, s_meas, w, h = fl.measure()
         pose = fl.Y[:, [sc.XN, sc.YE, sc.TH, sc.PSI]].copy()             # for the flight animations
+        radar, storm_d, storm_act = fl.environment()
         hist = np.roll(hist, -1, 1)
-        hist[:, -1, :N_STATE], hist[:, -1, N_STATE + N_CTRL:] = s_meas, w
+        hist[:, -1, :N_STATE], hist[:, -1, N_STATE + N_CTRL:N_FEAT], hist[:, -1, N_FEAT:] = s_meas, w, radar
         hist[:, -1, N_STATE:N_STATE + N_CTRL] = u_prev                       # placeholder until chosen
         if k < 0:
             refs = (fl.h0, fl.V0, np.zeros(n))
@@ -293,7 +323,8 @@ def run(name, a, cfg, std_state, H_hist, dev):
         if k >= 0:
             vals = dict(h=h, h_ref=refs[0], Va=s[:, 0], V_ref=refs[1], phi=s[:, 6], phi_ref=refs[2], alpha=s[:, 1],
                         beta=s[:, 2], de=cmd[:, 0], da=cmd[:, 1], dr=cmd[:, 2], thr=thr,
-                        north=pose[:, 0], east=pose[:, 1], theta=pose[:, 2], psi=pose[:, 3])
+                        north=pose[:, 0], east=pose[:, 1], theta=pose[:, 2], psi=pose[:, 3],
+                        storm_d=storm_d, storm_act=storm_act)
             for key in keys:
                 tr[key][:, k] = vals[key]
             alive_t[:, k] = fl.alive
@@ -318,6 +349,14 @@ def metrics(fl, tr, alive_t):
                       rms_phi_deg=rms("phi", "phi_ref", 180 / np.pi),
                       mean_abs_dcmd=float(np.nanmean(np.where(al[:, 1:, None], du, np.nan))),
                       alive_start=float(getattr(fl, "alive_start", fl.alive)[m].mean()))
+        if "storm_d" in tr:               # altitude tracking inside the cells (storm vertical wind > 1 m/s) and outside
+            cell = np.abs(tr["storm_d"][m]) > 1.0
+            for nm, sel in (("cellule", cell), ("hors_cellule", ~cell)):
+                e = np.where(al & sel, tr["h"][m] - tr["h_ref"][m], np.nan)
+                with np.errstate(all="ignore"):
+                    out[g][f"rms_h_m_{nm}"] = float(np.sqrt(np.nanmean(e ** 2)))
+            out[g]["steps_in_cell"] = float((cell & al).sum() / max(al.sum(), 1))
+            out[g]["min_h_margin_m"] = float(np.nanmin(np.where(al, tr["h"][m] - tr["h_ref"][m], np.nan)))
     return out
 
 
@@ -337,6 +376,8 @@ def main():
     ap.add_argument("--noise-kind", default="gauss", choices=STEP_KINDS,
                     help="sensor noise model (wingjepa/data/noise.py); realistic: --noise = multiple of nominal")
     ap.add_argument("--noise-rho", type=float, default=0.95, help="AR(1) coefficient per step of the colored noise")
+    ap.add_argument("--storm-prob", type=float, default=None,
+                    help="config with a storm section: fraction of flights with cells (default: the config's; 0: none)")
     ap.add_argument("--horizon", type=int, default=30, help="MPPI horizon (steps of 50 ms)")
     ap.add_argument("--samples", type=int, default=256)
     ap.add_argument("--sigma", type=float, nargs=4, default=[0.04, 0.04, 0.03, 0.08],

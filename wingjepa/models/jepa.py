@@ -27,7 +27,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from wingjepa.data.windows import N_CTRL, N_STATE, N_WIND
+from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE, N_WIND
 
 
 class CausalBlock(nn.Module):
@@ -67,6 +67,23 @@ class TCNEncoder(nn.Module):
         if ctx is not None:
             h = torch.cat([h, ctx], -1)
         return self.out(h)
+
+
+class EnvEncoder(nn.Module):
+    """Environment encoder: the radar image of one step (n_env values in [0, 1]) -> env_dim features, joined to
+    the aircraft context of the state encoder. Part of the trunk (trained, frozen and reused with it)."""
+
+    def __init__(self, n_env, env_dim=16, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(n_env, hidden), nn.GELU(), nn.Linear(hidden, env_dim))
+
+    def forward(self, e):
+        return self.net(e)
+
+
+def _cat(*parts):
+    parts = [p for p in parts if p is not None]
+    return torch.cat(parts, -1) if parts else None
 
 
 class GRUPredictor(nn.Module):
@@ -250,9 +267,10 @@ class WorldModel(nn.Module):
     def __init__(self, z_dim=32, tcn_channels=(16, 16, 32), k=3, dilations=(1, 2, 4), dec_hidden=64,
                  n_ctx=0, head="mlp", prior=None, norm=None, out_scale=0.1, n_sub=1, act_channels=None, n_priv=0,
                  predictor="gru", target_window=0, correction="free", param_bound=0.0, n_inv=0, ac_norm=None,
-                 head_inputs="zsu"):
+                 head_inputs="zsu", n_env=0, env_dim=16):
         super().__init__()
-        self.encoder = TCNEncoder(N_STATE, tcn_channels, k, dilations, z_dim, n_ctx)
+        self.env = EnvEncoder(n_env, env_dim) if n_env else None
+        self.encoder = TCNEncoder(N_STATE, tcn_channels, k, dilations, z_dim, n_ctx + (env_dim if n_env else 0))
         self.target_encoder = TCNEncoder(N_STATE, tcn_channels, k, dilations, z_dim, n_priv) if n_priv else None
         if predictor not in ("gru", "affine"):
             raise ValueError(f"unknown predictor {predictor!r}: gru or affine")
@@ -279,9 +297,15 @@ class WorldModel(nn.Module):
         """Aircraft parameters (B, 5) -> encoder input (aircraft_input)."""
         return aircraft_input(self, ac)
 
+    def context(self, ac, env):
+        """Encoder context: aircraft input (if any) and encoded environment env (B, n_env) (if any), or None."""
+        return _cat(self.ctx(ac), None if self.env is None else self.env(env))
+
     def encode(self, past, ac=None):
-        """past : (B, H, 16) normalized window (states, commands, wind) -> z (B, D)."""
-        return self.encoder(past[:, :, :N_STATE], self.ctx(ac))
+        """past : (B, H, 16 + n_env) normalized window (states, commands, wind, then the radar image) -> z (B, D).
+        The environment enters through the radar image of the last past step."""
+        env = past[:, -1, N_FEAT:] if self.env is not None else None
+        return self.encoder(past[:, :, :N_STATE], self.context(ac, env))
 
     @staticmethod
     def future_inputs(seq, H, hold_wind=True):
@@ -290,9 +314,9 @@ class WorldModel(nn.Module):
         hold_wind=False: the wind of each step is given ("known wind" evaluation)."""
         ctrl = seq[:, H - 1:-1, N_STATE:N_STATE + N_CTRL]            # control applied from k to k+1
         if hold_wind:
-            wind = seq[:, H - 1:H, N_STATE + N_CTRL:].expand(-1, ctrl.shape[1], -1)
+            wind = seq[:, H - 1:H, N_STATE + N_CTRL:N_FEAT].expand(-1, ctrl.shape[1], -1)
         else:
-            wind = seq[:, H - 1:-1, N_STATE + N_CTRL:]
+            wind = seq[:, H - 1:-1, N_STATE + N_CTRL:N_FEAT]
         return torch.cat([ctrl, wind], -1)
 
     def latents(self, seq, H, hold_wind=True, ac=None):
@@ -328,8 +352,12 @@ class WorldModel(nn.Module):
         Ht = min(self.target_window or H, H)
         win = seq[:, H - Ht + 1:, :N_STATE].unfold(1, Ht, 1)          # (B, T, 9, Ht), ending at t+1..t+T
         B, T = win.shape[:2]
-        enc, c = (self.encoder, self.ctx(ac)) if self.target_encoder is None else (self.target_encoder, priv)
-        c = None if c is None else c.repeat_interleave(T, 0)
+        if self.target_encoder is None:   # each target window with the radar image of its own last step
+            c = self.ctx(ac)
+            env = None if self.env is None else self.env(seq[:, H:, N_FEAT:].reshape(B * T, -1))
+            enc, c = self.encoder, _cat(None if c is None else c.repeat_interleave(T, 0), env)
+        else:
+            enc, c = self.target_encoder, None if priv is None else priv.repeat_interleave(T, 0)
         z = enc(win.reshape(B * T, N_STATE, Ht).transpose(1, 2), c)
         return z.reshape(B, T, -1)
 
@@ -339,7 +367,8 @@ class WorldModel(nn.Module):
         win = seq[:, :, :N_STATE].unfold(1, H, 1)                     # (B, T + 1, 9, H), ending at t..t+T
         B, T1 = win.shape[:2]
         c = self.ctx(ac)
-        c = None if c is None else c.repeat_interleave(T1, 0)
+        env = None if self.env is None else self.env(seq[:, H - 1:, N_FEAT:].reshape(B * T1, -1))
+        c = _cat(None if c is None else c.repeat_interleave(T1, 0), env)
         return self.encoder(win.reshape(B * T1, N_STATE, H).transpose(1, 2), c).reshape(B, T1, -1)
 
     def inverse_loss(self, seq, H, ac=None):
@@ -352,6 +381,8 @@ class WorldModel(nn.Module):
 
     def n_params(self):
         parts = [("encodeur", self.encoder), ("predicteur", self.predictor), ("decodeur", self.decoder)]
+        if self.env is not None:
+            parts.append(("encodeur_radar", self.env))
         if self.target_encoder is not None:                          # training only, not part of the flown model
             parts.append(("encodeur_cible", self.target_encoder))
         if self.inverse is not None:                                 # training only, not part of the flown model
@@ -394,4 +425,5 @@ def model_from_config(cfg, prior=None):
                       predictor=cfg.get("predictor") or "gru", target_window=int(cfg.get("target_window") or 0),
                       correction=cfg.get("correction") or "free", param_bound=float(cfg.get("param_bound") or 0.0),
                       n_inv=INV_HIDDEN if float(cfg.get("lambda_inv") or 0) > 0 else 0,
-                      ac_norm=cfg.get("ac_norm"), head_inputs=cfg.get("head_inputs") or "zsu")
+                      ac_norm=cfg.get("ac_norm"), head_inputs=cfg.get("head_inputs") or "zsu",
+                      n_env=int(cfg.get("n_env") or 0), env_dim=int(cfg.get("env_dim") or 16))

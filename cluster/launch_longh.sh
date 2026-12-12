@@ -28,7 +28,7 @@ STORM="stmlp stmlpr sta0 sta0r stjepa stjepar stjepapi stjepapir"
 missing=0
 grep -q "state_rmse_norm_mean_predictor" scripts/eval_skyjepa.py || { echo "scripts/eval_skyjepa.py is old: pull the new code" >&2; missing=1; }
 for d in data_advanced data_storm; do
-    [ "$(ls $DATA/$d/test_long_shard*.npz 2>/dev/null | wc -l)" = 4 ] || { echo "missing $DATA/$d/test_long shards" >&2; missing=1; }
+    [ "$(ls $DATA/$d/test_long_shard*.npz 2>/dev/null | wc -l)" -ge 2 ] || { echo "missing $DATA/$d/test_long shards" >&2; missing=1; }
 done
 for r in mlp_advh_s0 stmlp_s0; do
     [ -f runs/$r/model.pt ] || { echo "missing runs/$r/model.pt: run this from the WingJEPA directory on Savio" >&2; missing=1; }

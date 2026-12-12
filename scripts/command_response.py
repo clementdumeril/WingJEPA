@@ -9,7 +9,8 @@ aerodynamic factors; steady wind, no gusts) with the same offset commands. Diffe
 the replay error to first order; the replay error itself is printed (unperturbed re-simulation vs recording).
 
 Per model, channel and state of interest, at 0.25, 0.5 and 1 s: median model and true response, correlation across
-windows between model and true response, fraction of windows where they have the same sign. Units: deg, deg/s,
+windows between model and true response, fraction of windows where they have the same sign (--times: other times,
+with --horizon-s at least as long). Units: deg, deg/s,
 m/s per 1 deg of surface or per 0.1 of throttle. Writes <model_dir>/command_response<tag>.json.
 
 --noise-kind gauss|realistic --noise s: the measured past states given to the model are noisy (the same noisy past
@@ -88,6 +89,7 @@ def main():
     ap.add_argument("--models", nargs="+", required=True)
     ap.add_argument("--set", default="test_long")
     ap.add_argument("--horizon-s", type=float, default=1.0)
+    ap.add_argument("--times", type=float, nargs="+", default=TIMES, help="s, where the response is read")
     ap.add_argument("--max-rollouts", type=int, default=500, help="per aircraft group")
     ap.add_argument("--tag", default="")
     ap.add_argument("--noise-kind", choices=["gauss", "realistic"], default="gauss")
@@ -95,6 +97,9 @@ def main():
     ap.add_argument("--std-from", default=None, help="run whose training std is the unit of the Gaussian noise")
     ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
     a = ap.parse_args()
+    if max(a.times) > a.horizon_s:
+        ap.error("--times beyond --horizon-s")
+    t_show = min(a.times, key=lambda t: abs(t - 0.5))                     # printed on the summary line
     torch.set_num_threads(a.threads)
     cfg = sc.load_config(a.config)
     p = sc.load_config(cfg["aircraft"]["config"])
@@ -163,12 +168,12 @@ def main():
                     i = STATE.index(key)
                     res[name][key] = {f"{t:g}": stats(resp[:, int(round(t / DT)) - 1, i] * unit * SHOW(key),
                                                       truth[name][:, int(round(t / DT)) - 1, i] * unit * SHOW(key))
-                                      for t in TIMES}
+                                      for t in a.times}
                 key = keys[0]
-                s = res[name][key]["0.5"]
+                s = res[name][key][f"{t_show:g}"]
                 line.append(f"{name[:4]}->{key} {s['model']:+7.2f}/{s['true']:+7.2f} r {s['corr']:+.2f}")
             results[d][gname] = res
-            print(f"   {Path(d).name:24s} " + "  ".join(line) + "   (model/true at 0.5 s, corr)")
+            print(f"   {Path(d).name:24s} " + "  ".join(line) + "   (model/true at " + f"{t_show:g} s, corr)")
     for d, r in results.items():
         if a.noise > 0:
             r["settings"] = dict(noise_kind=a.noise_kind, noise=a.noise, std_from=a.std_from)

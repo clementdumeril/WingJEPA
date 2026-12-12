@@ -5,6 +5,8 @@ trim, 10 s of settling under TECS, then `--duration` s where the controller trac
 of altitude, airspeed and bank angle (a new target every 10 s). Half of the aircraft from the training ranges,
 half "extreme" (outside them, as in the test sets). No envelope protection: a flight that leaves the simulator
 limits is lost (frozen).
+--refs hold: constant altitude, airspeed and wings level instead of the steps, for the same aircraft, wind and storm
+cells: the altitude error then measures how the controller handles the cells, not how fast it follows a 25 m step.
 
 MPPI (model-predictive path integral control), every 50 ms:
   - N candidate command sequences over `--horizon` steps = nominal sequence + smoothed Gaussian noise;
@@ -81,7 +83,7 @@ class Flights:
     """Batch of simulated aircraft, stepped at 20 Hz (RK4 at cfg sim.dt inside)."""
 
     def __init__(self, cfg, n_train, n_test, seed, duration, turbulence, gust, noise, std_state,
-                 noise_kind="gauss", noise_rho=0.95, storm_prob=None):
+                 noise_kind="gauss", noise_rho=0.95, storm_prob=None, refs="steps"):
         self.cfg, sim = cfg, cfg["sim"]
         p = sc.load_config(cfg["aircraft"]["config"])
         self.p, self.lim = p, sim["limits"]
@@ -99,6 +101,10 @@ class Flights:
         self.warm = int(round(sim["warmup_s"] / DT))
         self.K = int(round(duration / DT))
         self.h_ref, self.V_ref, self.phi_ref = references(rng, n, self.K, self.h0, self.V0, V_range=V_range)
+        if refs == "hold":                  # drawn above all the same: aircraft, wind and cells do not change
+            self.h_ref = np.repeat(self.h0[:, None], self.K, 1)
+            self.V_ref = np.repeat(self.V0[:, None], self.K, 1)
+            self.phi_ref = np.zeros((n, self.K))
         wcfg = dict(cfg["wind"], turbulence_probs={k: float(k == turbulence) for k in LEVELS},
                     gust_amplitude_max=float(gust))
         self.wind = Wind(np.random.default_rng(seed + 1), n, wcfg, sim["warmup_s"] + duration + 1)
@@ -287,7 +293,7 @@ class MPPIController:
 
 def run(name, a, cfg, std_state, H_hist, dev):
     fl = Flights(cfg, a.n_train, a.n_test, a.seed, a.duration, a.turbulence, a.gust, a.noise, std_state,
-                 a.noise_kind, a.noise_rho, a.storm_prob)
+                 a.noise_kind, a.noise_rho, a.storm_prob, a.refs)
     warm_ctrl = TecsController(fl, cfg)
     ctrl = warm_ctrl if name == "tecs" else MPPIController(name, fl, a, dev)
     n, K = fl.n, fl.K
@@ -331,6 +337,9 @@ def run(name, a, cfg, std_state, H_hist, dev):
             if k % 200 == 0:
                 print(f"  {name}: t = {k * DT:5.1f} s, alive {fl.alive.mean():.2f}, {time.time() - t0:.0f} s",
                       flush=True)
+            if not fl.alive.any():                    # every flight lost: the rest stays NaN and not alive
+                print(f"  {name}: all lost at t = {k * DT:.1f} s", flush=True)
+                break
     return fl, tr, alive_t
 
 
@@ -378,6 +387,8 @@ def main():
     ap.add_argument("--noise-rho", type=float, default=0.95, help="AR(1) coefficient per step of the colored noise")
     ap.add_argument("--storm-prob", type=float, default=None,
                     help="config with a storm section: fraction of flights with cells (default: the config's; 0: none)")
+    ap.add_argument("--refs", default="steps", choices=("steps", "hold"),
+                    help="targets: new altitude, airspeed and bank every 10 s (steps), or constant and wings level (hold)")
     ap.add_argument("--horizon", type=int, default=30, help="MPPI horizon (steps of 50 ms)")
     ap.add_argument("--samples", type=int, default=256)
     ap.add_argument("--sigma", type=float, nargs=4, default=[0.04, 0.04, 0.03, 0.08],

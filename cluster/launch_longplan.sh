@@ -58,7 +58,7 @@ n_tr=$(ls $DA/train_shard*.npz 2>/dev/null | wc -l)
 n_te=$(ls $DA/test_long_shard*.npz 2>/dev/null | wc -l)
 [ "$n_tr" = 20 ] && [ "$n_te" = 4 ] || { echo "data_storm incomplete: $n_tr/20 train and $n_te/4 test_long shards" >&2; missing=1; }
 [ "$(ls $DC/test_long_shard*.npz 2>/dev/null | wc -l)" -ge 2 ] || { echo "missing $DC/test_long shards" >&2; missing=1; }
-grep -q '"--refs"' scripts/closed_loop.py && grep -q '"--times"' scripts/command_response.py \
+grep -q '"--chunk"' scripts/closed_loop.py && grep -q '"--times"' scripts/command_response.py \
     || { echo "the scripts are old: pull the new code" >&2; missing=1; }
 if [[ " $SEEDS " != *" 0 "* ]]; then       # the tuning flies the models of seed 0
     for h in 20 100 200; do
@@ -158,8 +158,9 @@ for s in $SEEDS; do
             L="ltmlp_s$s ltmlpr_s$s ltjepa_s$s ltjepasu_s$s ltjepapi_s$s ltjepapir_s$s"
             [ $h = 200 ] || L="$L stmlp_s$s stmlpr_s$s stjepapi_s$s stjepapir_s$s"
             T=""; [ $h = 20 ] && T="tecs"
+            K=""; [ $h = 200 ] && K="--chunk 50"     # 200 aircraft x 1024 samples x 200 steps do not fit in 48 GB
             j=$(sub $GW $(deps $D1 $D2 $J1 $P0 $P1 $P2 $TUNE) -J lp-$ref-h$h-s$s -o runs/slurm/lp-$ref-h$h-s$s-%j.out \
-                --wrap "$GPUENV && $(models $L) [ -f runs/closed_loop/mppi_storm_h$h.json ] || { echo 'MPPI not tuned at h$h'; exit 1; }; $CL --n-train 100 --n-test 100 --duration 60 --seed 1 --samples 1024 --horizon $h --refs $ref --params-from runs/closed_loop/mppi_storm_h$h.json --controllers $T \$M --out $out") \
+                --wrap "$GPUENV && $(models $L) [ -f runs/closed_loop/mppi_storm_h$h.json ] || { echo 'MPPI not tuned at h$h'; exit 1; }; $CL --n-train 100 --n-test 100 --duration 60 --seed 1 --samples 1024 --horizon $h $K --refs $ref --params-from runs/closed_loop/mppi_storm_h$h.json --controllers $T \$M --out $out") \
                 && log "flights $ref h$h s$s $j"
         done
     done

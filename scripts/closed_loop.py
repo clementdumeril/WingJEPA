@@ -232,6 +232,7 @@ class MPPIController:
         if int(cfg.get("n_env") or 0) and not fl.n_env:
             raise SystemExit(f"{run_dir} reads the radar: fly it with a storm config (configs/data_storm.yaml)")
         self.n, self.N, self.T = fl.n, a.samples, a.horizon
+        self.chunk = a.chunk or fl.n                      # aircraft per forward pass (memory only, same noise)
         self.lo = torch.tensor(list(fl.p["act_min"]) + [0.0], device=dev, dtype=torch.float32)
         self.hi = torch.tensor(list(fl.p["act_max"]) + [1.0], device=dev, dtype=torch.float32)
         self.sigma = torch.tensor(a.sigma, device=dev, dtype=torch.float32)
@@ -257,8 +258,21 @@ class MPPIController:
     @torch.no_grad()
     def __call__(self, s, h, h_ref, V_ref, phi_ref, hist, u_prev):
         """hist (n, H, 16 [+ radar]) measured features (last row = now, its command slot overwritten here)."""
-        n, N, T, H, dev = self.n, self.N, self.T, self.H, self.dev
         Uc = torch.minimum(torch.maximum(self.U[:, None] + self.noise(), self.lo), self.hi)     # (n, N, T, 4)
+        J = torch.cat([self.cost(Uc[c], self.ac[c.start * self.N:c.stop * self.N], h[c], h_ref[c], V_ref[c],
+                                 phi_ref[c], hist[c], u_prev[c])
+                       for c in (slice(i, min(i + self.chunk, self.n)) for i in range(0, self.n, self.chunk))])
+        Jmin = J.min(1, keepdim=True).values
+        temp = self.lam * (J.median(1, keepdim=True).values - Jmin) + 1e-8
+        w = torch.softmax(-(J - Jmin) / temp, 1)                                                 # (n, N)
+        Unew = (w[:, :, None, None] * Uc).sum(1)
+        self.U = torch.cat([Unew[:, 1:], Unew[:, -1:]], 1)
+        u = Unew[:, 0].cpu().numpy().astype(np.float64)
+        return u[:, :3], u[:, 3]
+
+    def cost(self, Uc, ac, h, h_ref, V_ref, phi_ref, hist, u_prev):
+        """Cost (n, N) of the candidates Uc (n, N, T, 4) for n of the aircraft."""
+        n, N, T, H, dev = len(Uc), self.N, self.T, self.H, self.dev
         past = torch.from_numpy(hist[:, -H:].astype(np.float32)).to(dev)
         seq = torch.zeros(n, N, H + T, past.shape[-1], device=dev)
         seq[:, :, :H] = past[:, None]
@@ -267,7 +281,7 @@ class MPPIController:
         seq[:, :, H + T - 1, N_STATE:N_STATE + N_CTRL] = Uc[:, :, -1]
         seq[:, :, :, :N_FEAT] = (seq[:, :, :, :N_FEAT] - self.mean) / self.std   # radar channels stay in [0, 1]
         seqn = seq.reshape(n * N, H + T, -1)
-        S = self.model.predict_states(seqn, H, True, self.ac)[0] * self.std[:N_STATE] + self.mean[:N_STATE]
+        S = self.model.predict_states(seqn, H, True, ac)[0] * self.std[:N_STATE] + self.mean[:N_STATE]
         Va, al, be, p, q, r, ph, th, hd = S.reshape(n, N, T, N_STATE).unbind(-1)
         tt = lambda x: torch.as_tensor(np.asarray(x, np.float32), device=dev)[:, None, None]
         hp = tt(h) + torch.cumsum(hd, -1) * DT
@@ -281,14 +295,7 @@ class MPPIController:
         up = torch.from_numpy(u_prev.astype(np.float32)).to(dev)[:, None, None]
         dU = torch.diff(torch.cat([up.expand(-1, N, -1, -1), Uc], 2), dim=2) / self.sigma
         J = J + self.w_du * (dU ** 2).mean((-1, -2))
-        J = torch.nan_to_num(J, nan=1e9, posinf=1e9)
-        Jmin = J.min(1, keepdim=True).values
-        temp = self.lam * (J.median(1, keepdim=True).values - Jmin) + 1e-8
-        w = torch.softmax(-(J - Jmin) / temp, 1)                                                 # (n, N)
-        Unew = (w[:, :, None, None] * Uc).sum(1)
-        self.U = torch.cat([Unew[:, 1:], Unew[:, -1:]], 1)
-        u = Unew[:, 0].cpu().numpy().astype(np.float64)
-        return u[:, :3], u[:, 3]
+        return torch.nan_to_num(J, nan=1e9, posinf=1e9)
 
 
 def run(name, a, cfg, std_state, H_hist, dev):
@@ -391,6 +398,8 @@ def main():
                     help="targets: new altitude, airspeed and bank every 10 s (steps), or constant and wings level (hold)")
     ap.add_argument("--horizon", type=int, default=30, help="MPPI horizon (steps of 50 ms)")
     ap.add_argument("--samples", type=int, default=256)
+    ap.add_argument("--chunk", type=int, default=0,
+                    help="aircraft per forward pass of the world model, to save GPU memory (0: all together)")
     ap.add_argument("--sigma", type=float, nargs=4, default=[0.04, 0.04, 0.03, 0.08],
                     help="exploration noise: elevator, aileron, rudder (rad), throttle")
     ap.add_argument("--smooth", type=float, default=0.8, help="AR(1) correlation of the noise between steps")

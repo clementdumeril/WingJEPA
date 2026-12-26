@@ -1,0 +1,121 @@
+{
+ "wingjepa": {
+  "name": "WingJEPA",
+  "source_run": "jepapi_advh_s0",
+  "seed": 0,
+  "n_params": 11542,
+  "training_ranges": {
+   "position_rmse_m_3s": 2.425,
+   "attitude_rmse_deg_3s": 5.88,
+   "survival": 1.0,
+   "rms_altitude_m": 7.05,
+   "rms_airspeed_ms": 0.93,
+   "rms_bank_deg": 4.72
+  },
+  "unseen": {
+   "position_rmse_m_3s": 6.948,
+   "attitude_rmse_deg_3s": 16.39,
+   "survival": 0.97,
+   "rms_altitude_m": 7.34,
+   "rms_airspeed_ms": 1.02,
+   "rms_bank_deg": 4.28
+  },
+  "command_effect_unseen": {
+   "elevator": 0.856,
+   "throttle": 0.812
+  }
+ },
+ "mlp": {
+  "name": "MLP",
+  "source_run": "mlp_advh_s0",
+  "seed": 0,
+  "n_params": 10559,
+  "training_ranges": {
+   "position_rmse_m_3s": 1.901,
+   "attitude_rmse_deg_3s": 4.82,
+   "survival": 1.0,
+   "rms_altitude_m": 7.1,
+   "rms_airspeed_ms": 0.87,
+   "rms_bank_deg": 4.77
+  },
+  "unseen": {
+   "position_rmse_m_3s": 2.885,
+   "attitude_rmse_deg_3s": 9.57,
+   "survival": 1.0,
+   "rms_altitude_m": 7.28,
+   "rms_airspeed_ms": 0.94,
+   "rms_bank_deg": 4.31
+  },
+  "command_effect_unseen": {
+   "elevator": 1.015,
+   "throttle": 1.078
+  }
+ },
+ "predictive_mlp": {
+  "name": "Predictive + MLP head",
+  "source_run": "a0_advh_s0",
+  "seed": 0,
+  "n_params": 10713,
+  "training_ranges": {
+   "position_rmse_m_3s": 2.359,
+   "attitude_rmse_deg_3s": 10.18,
+   "survival": 0.99,
+   "rms_altitude_m": 6.97,
+   "rms_airspeed_ms": 0.92,
+   "rms_bank_deg": 4.84
+  },
+  "unseen": {
+   "position_rmse_m_3s": 3.606,
+   "attitude_rmse_deg_3s": 13.47,
+   "survival": 0.98,
+   "rms_altitude_m": 7.13,
+   "rms_airspeed_ms": 1.04,
+   "rms_bank_deg": 4.4
+  },
+  "command_effect_unseen": {
+   "elevator": 0.969,
+   "throttle": 0.883
+  }
+ },
+ "jepa_mlp": {
+  "name": "JEPA + MLP head",
+  "source_run": "jepa_advh_s0",
+  "seed": 0,
+  "n_params": 10713,
+  "training_ranges": {
+   "position_rmse_m_3s": 4.813,
+   "attitude_rmse_deg_3s": 15.68,
+   "survival": 0.0,
+   "rms_altitude_m": 4.96,
+   "rms_airspeed_ms": 2.82,
+   "rms_bank_deg": 12.55
+  },
+  "unseen": {
+   "position_rmse_m_3s": 5.623,
+   "attitude_rmse_deg_3s": 18.09,
+   "survival": 0.0,
+   "rms_altitude_m": 4.42,
+   "rms_airspeed_ms": 2.71,
+   "rms_bank_deg": 12.69
+  },
+  "command_effect_unseen": {
+   "elevator": 0.058,
+   "throttle": 0.411
+  }
+ },
+ "tecs": {
+  "name": "TECS autopilot (no model)",
+  "training_ranges": {
+   "survival": 1.0,
+   "rms_altitude_m": 8.41,
+   "rms_airspeed_ms": 1.25,
+   "rms_bank_deg": 5.7
+  },
+  "unseen": {
+   "survival": 1.0,
+   "rms_altitude_m": 8.59,
+   "rms_airspeed_ms": 1.23,
+   "rms_bank_deg": 5.24
+  }
+ }
+}

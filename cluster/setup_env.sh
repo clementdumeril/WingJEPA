@@ -1,18 +1,17 @@
 #!/bin/bash
-# Creates the WingJEPA Python environment on Savio, in the scratch space.
-# Run from the root of the repo cloned on Savio: bash cluster/setup_env.sh
+# Creates the Python environment used by the job scripts. Run once from the repository root, on the login node:
+#   bash cluster/setup_env.sh          # CUDA build of torch (the default Linux wheel)
+#   bash cluster/setup_env.sh cpu      # CPU build
+# VENV: where to create it (default ~/.venvs/wingjepa). Load a Python >= 3.10 first if the system one is older.
 set -euo pipefail
+VENV=${VENV:-$HOME/.venvs/wingjepa}
 
-ENV_DIR=/global/scratch/users/$USER/venvs/wingjepa   # to check: Savio scratch path
-
-module load python 2>/dev/null || module load anaconda3   # to check: Python module name (`module avail python`)
-
-python3 -m venv "$ENV_DIR"
-source "$ENV_DIR/bin/activate"
+python3 -m venv "$VENV"
+source "$VENV/bin/activate"
 python -m pip install --upgrade pip
-python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-python -m pip install -e ".[dev]"
-python -c "import jsbsim, torch; print('jsbsim', jsbsim.__version__, '| torch', torch.__version__)"
-mkdir -p runs/slurm   # Slurm opens the output file before the script runs: the directory must exist
-# the archived Ultra Stick 120 also needs the NASA tables: bash archive/ultrastick/scripts/fetch_umn.sh
-echo "Environment ready: source $ENV_DIR/bin/activate"
+if [ "${1:-}" = cpu ]; then
+    python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+fi
+python -m pip install --no-cache-dir -e ".[dev]"
+mkdir -p runs/slurm                    # Slurm opens the log file before the script starts
+python -c "import torch; print('torch', torch.__version__, '| CUDA build', torch.version.cuda)"

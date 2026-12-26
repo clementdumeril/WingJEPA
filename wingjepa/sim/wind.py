@@ -1,14 +1,12 @@
-"""Per-flight wind (3D): mean wind + (1 - cos) gusts + Dryden turbulence, and estimated wind.
+"""Wind of each flight: mean wind, (1 - cos) gusts, Dryden turbulence, and the wind estimate given to the models.
 
-As in UMNUAV_sim_v4: the mean wind only displaces the aircraft; gusts and turbulence are
-"unsteady" and enter the aerodynamics (body axes).
-Inertial NED frame: north, east, down (downward wind positive).
+The mean wind only displaces the aircraft; gusts and turbulence enter the aerodynamics. Inertial NED frame (downward
+wind positive), turbulence in body axes.
 
-Low-altitude Dryden, MIL-F-8785C (formulas in feet), like the Aerospace Blockset block used
-by UMN: L_w = h, L_u = L_v = h / (0.177 + 0.000823 h)^1.2, sigma_w = 0.1 W20,
-sigma_u = sigma_v = sigma_w / (0.177 + 0.000823 h)^0.4.
-u: first-order filter (exact discretization); v, w: (1 + sqrt(3) T s) / (1 + T s)^2, T = L / Va
-(Euler-Maruyama, stationary variance sigma^2). Angular turbulence not modeled.
+Low-altitude Dryden model, MIL-F-8785C (formulas in feet): L_w = h, L_u = L_v = h / (0.177 + 0.000823 h)^1.2,
+sigma_w = 0.1 W20, sigma_u = sigma_v = sigma_w / (0.177 + 0.000823 h)^0.4.
+u: first-order filter, exact discretization; v, w: (1 + sqrt(3) T s) / (1 + T s)^2 with T = L / Va, Euler-Maruyama.
+Angular turbulence is not modelled.
 """
 import numpy as np
 
@@ -17,6 +15,8 @@ W20 = {"none": 0.0, "light": 15 * KT, "moderate": 30 * KT, "severe": 45 * KT}
 
 
 class Wind:
+    """Wind of n flights of `duration` seconds. cfg: the `wind` section of a data config."""
+
     def __init__(self, rng, n, cfg, duration):
         self.rng, self.n = rng, n
         mag = rng.uniform(0, cfg["steady_horizontal_max"], n)

@@ -1,17 +1,15 @@
-"""Tests of the advanced_plane port (wingjepa/sim/advanced_plane.py). Run from the repository root:
-python -m pytest -q tests/test_advanced_plane.py"""
-import sys
+"""Simulator of the advanced_plane (wingjepa/sim/advanced_plane.py)."""
 from pathlib import Path
 
+import compare as cmp
 import numpy as np
 import pytest
 
+from wingjepa.sim.advanced_plane import (AERO_GROUPS, DA, DE, DR, OM, PHI, PSI, TH, AdvancedPlane, H, P, Q, R, U, V, W,
+                                         control_matrix, sample_overrides, stall_blend)
+from wingjepa.sim.common import load_config
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tools" / "compare_advanced_cpp"))
-from wingjepa.sim.advanced_plane import (DA, DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, V, W,  # noqa: E402
-                                         AERO_GROUPS, AdvancedPlane, control_matrix, load_config,
-                                         sample_overrides, stall_blend)
 
 CFG = load_config(ROOT / "configs/advanced_plane.yaml")
 ZERO = np.zeros((1, 3))
@@ -22,15 +20,6 @@ def level_state(Va=15.0, alpha=0.0, beta=0.0, omega=400.0):
     Y[0, U:W + 1] = Va * np.array([np.cos(alpha) * np.cos(beta), np.sin(beta), np.sin(alpha) * np.cos(beta)])
     Y[0, H], Y[0, OM] = 100.0, omega
     return Y
-
-
-def test_interface_keys():
-    """forces() has every key UltraStick returns (scripts/generate_flights.py reads them)."""
-    F = AdvancedPlane(CFG, 1).forces(level_state(), np.array([0.3]), ZERO)
-    for k in ("F_aero", "M_aero", "T", "M_prop", "Q_prop", "Q_motor", "P_motor", "P_shaft", "Va", "alpha", "beta",
-              "J", "C", "lift", "drag", "side"):
-        assert k in F, k
-    assert F["C"].shape == (1, 6) and F["F_aero"].shape == (1, 3)
 
 
 def test_lift_drag_at_zero_alpha():
@@ -51,8 +40,6 @@ def test_lift_drag_at_zero_alpha():
     np.testing.assert_allclose(F["F_aero"][0], [-qS * CD, 0.0, -qS * CL], rtol=1e-12, atol=1e-12)
     # pitching moment about the CG: Cm0 about the centre of pressure + the lift at cp (12 cm aft): cp * lift
     assert F["M_aero"][0, 1] == pytest.approx(qS * CFG["c"] * CFG["Cm0"] + CFG["cp"] * qS * CL, rel=1e-12)
-    # the hand formula of the task, without the blend, is 1.2 % off
-    assert abs(F["lift"][0] / (qS * CFG["CL0"]) - 1) == pytest.approx(sigma, rel=1e-9)
 
 
 def test_stall_blend():
@@ -87,7 +74,7 @@ def test_thrust_and_rotor_lag():
 
 
 def test_control_signs_and_values():
-    """WingJEPA (UMN) conventions: de > 0 nose down, da > 0 roll left, dr > 0 yaw left (and side force right).
+    """Command signs: de > 0 nose down, da > 0 roll left, dr > 0 yaw left (and side force right).
     C++ / Gazebo joints: elevator = -de (Cm_ctrl > 0: nose up), aileron = +da, rudder = -dr."""
     ac = AdvancedPlane(CFG, 4, overrides={"cp": np.zeros(4)})
     Y = np.concatenate([level_state() for _ in range(4)])
@@ -127,8 +114,7 @@ def test_trim_15ms_matches_px4_throttle():
 
 def test_matches_cpp_transliteration():
     """Forces, moments and derivatives equal the numpy transliteration of dynamics.h after the frame conversion
-    (tools/compare_advanced_cpp/compare.py; the real C++ is compared on Savio)."""
-    import compare as cmp
+    (tools/compare_advanced_cpp/compare.py)."""
     rng = np.random.default_rng(3)
     par = cmp.cpp_params()
     n = 60
@@ -184,25 +170,3 @@ def test_extreme_corners_trim():
         Y, cmd, thr, ok = AdvancedPlane(CFG, n, overrides=o).trim(np.full(n, Vt))
         assert ok.all(), Vt
         assert np.all((thr > 0.05) & (thr < 0.6))
-
-
-def test_generator_switch_end_to_end():
-    """scripts/generate_flights.py flies the advanced_plane when the data config points to advanced_plane.yaml."""
-    import yaml
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import os
-    from generate_flights import CHANNELS, make_aircraft, simulate
-    cfg = yaml.safe_load(open(ROOT / "configs/data_advanced.yaml", encoding="utf-8"))
-    rng = np.random.default_rng(0)
-    p = load_config(ROOT / cfg["aircraft"]["config"])
-    ac, ov = make_aircraft(rng, 3, p, cfg["aircraft"]["ranges"], np.zeros(3, bool))
-    assert isinstance(ac, AdvancedPlane) and {"Ixz", "power_scale", "servo_tau"} <= set(ov)
-    cwd = os.getcwd()
-    os.chdir(ROOT)                                  # the data config names the aircraft config relative to the root
-    try:
-        rec, meta, _ = simulate(np.random.default_rng(1), 4, 3.0, 2, cfg)
-    finally:
-        os.chdir(cwd)
-    assert rec.shape == (4, 60, len(CHANNELS)) and np.isfinite(rec).all()
-    assert meta["trim_ok"].all() and "aero_scale_de" in meta and "servo_tau" in meta
-    assert (rec[:, -1, CHANNELS.index("alive")] > 0.5).all()

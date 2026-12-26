@@ -6,10 +6,10 @@
 make: random states and commands (wide: post-stall angles of attack, large rates and sideslip, wind), written in the
 C++ conventions (body FLU, z-up world, quaternion, ground-relative world velocity) for compare_advanced.cpp.
 check: converts every row to WingJEPA conventions (body FRD, NED, Euler angles, velocity relative to the mean wind,
-UMN surface signs) and evaluates AdvancedPlane.forces / derivatives / step, then compares with
+WingJEPA surface signs) and evaluates AdvancedPlane.forces / derivatives / step, then compares with
   - a line-by-line numpy transliteration of the C++ (cpp_* functions below, constants typed from dynamics.h, not
     read from the YAML): runs anywhere, checks the port and the frame conversion;
-  - the real C++ output (--cpp), when compare_advanced has been run (Savio): also checks the transliteration.
+  - the real C++ output (--cpp), when compare_advanced has been run: also checks the transliteration.
 Exit status 1 if an error exceeds its tolerance.
 """
 import argparse

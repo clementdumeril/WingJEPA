@@ -4,13 +4,39 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wingjepa"
-version = "0.0.1"
-description = "JEPA-style latent world models for fixed-wing flight under model misspecification"
+version = "0.1.0"
+description = "Learned world models of a fixed-wing drone, used by an MPPI controller and flown in PX4/Gazebo SITL"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Clément Dumeril"}]
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "jsbsim>=1.3", "torch", "pyyaml", "matplotlib"]
+dependencies = ["numpy>=1.24", "torch>=2.1", "pyyaml>=6", "matplotlib>=3.7"]
+keywords = ["world model", "jepa", "model predictive control", "mppi", "fixed-wing", "uav", "px4"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+analysis = ["pillow"]    # animations
+dev = ["pytest>=7", "ruff==0.15.1"]
+
+[project.urls]
+Source = "https://github.com/clementdumeril/WingJEPA"
 
 [tool.setuptools.packages.find]
 include = ["wingjepa*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "scripts", "tools/compare_advanced_cpp"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E731", "E741"]    # line length, short lambdas, names such as I for an inertia

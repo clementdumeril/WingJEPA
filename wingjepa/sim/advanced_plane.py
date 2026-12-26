@@ -1,58 +1,41 @@
-"""Ground-truth 6-DoF simulator of PX4's advanced_plane, as Gazebo simulates it, vectorized over a batch of flights.
+"""6-DoF simulator of PX4's advanced_plane as Gazebo simulates it, vectorized over a batch of flights.
 
-Python port of Fixed-Wing/cpp/include/fixed_wing/dynamics.h (namespace advanced, advanced_plane(),
-advanced_aerodynamics(), derivative(), rk4()), with the interface and state layout of UltraStick so that it is a
-drop-in replacement in the generator, the trim and the tests:
-  - aero: gz-sim AdvancedLiftDrag with the coefficients of models/advanced_plane/model.sdf: attached-flow polar
-    blended into a flat plate past the stall (sigma), rate terms in 0.5 rho V, control derivatives per joint degree;
-    evaluated with the air velocity at the centre of pressure (cp, 0, 0), speed and angle of attack in the
-    lift-drag plane only (V = sqrt(u^2 + w^2), beta = atan2(v, u)), force applied at the centre of pressure;
-  - propeller: MulticopterMotorModel (velocity motor): thrust k omega^2 along +x, reaction torque
-    moment_constant * thrust about +x, rotor drag and rolling moment against the air velocity across the axis,
-    the rotor 0.3 m ahead of the centre of mass; omega follows 10 + 1590 throttle with a first-order lag of
-    12.5 ms up / 25 ms down;
+Python port of the C++ model of the Fixed-Wing repository (cpp/include/fixed_wing/dynamics.h), itself a transcription of
+the Gazebo plugins and of models/advanced_plane/model.sdf. Checked against the C++ in tools/compare_advanced_cpp.
+Equations derived from gz-sim, Copyright Open Source Robotics Foundation and others, Apache-2.0: see NOTICE.
+  - aerodynamics: gz-sim AdvancedLiftDrag. Attached-flow polar blended into a flat plate past the stall (sigma), rate
+    terms in 0.5 rho V, control derivatives per degree of joint. The air velocity is taken at the centre of pressure
+    (cp, 0, 0), speed and angle of attack in the lift-drag plane only (V = sqrt(u^2 + w^2), beta = atan2(v, u)), and the
+    force is applied there;
+  - propeller: gz-sim MulticopterMotorModel, 0.3 m ahead of the centre of mass. Thrust k omega^2, reaction torque
+    moment_constant * thrust, rotor drag and rolling moment against the air velocity across the axis; omega follows
+    10 + 1590 throttle with a first-order lag of 12.5 ms up and 25 ms down;
   - servos: first order, 0.1 s, +-45 deg, no rate limit;
-  - motion: 6-DoF rigid body, Euler angles, flat Earth, constant air density 1.2041 (Gazebo has no atmosphere
-    model), g = 9.8 (Gazebo's default world).
+  - motion: rigid body, Euler angles, flat Earth, constant air density 1.2041 kg/m3, g = 9.8 m/s2 (Gazebo's defaults).
 
 State Y (n, 16): u v w | p q r | phi theta psi | north east h | de da dr (positions) | omega (rotor, rad/s)
-Inputs: de, da, dr (rad) and throttle (0-1), as UltraStick.
+Inputs: de, da, dr (rad) and throttle (0-1).
 
-Frames and signs (the C++ uses body FLU = x forward, y left, z up and a z-up world; here body FRD and NED):
-  FLU -> FRD and z-up world -> NED are both the rotation by pi about x, diag(1, -1, -1), a proper rotation, so
-  vectors AND pseudo-vectors (angular velocity, moments) map the same way: (x, y, z) -> (x, -y, -z).
+Frames. The C++ uses body FLU (x forward, y left, z up) and a z-up world; here body FRD and NED. Both changes of frame
+are the rotation by pi about x, so vectors and pseudo-vectors map the same way: (x, y, z) -> (x, -y, -z).
   - world: north = x_w, east = -y_w, h = z_w; wind (NED) = (wx, -wy, -wz);
-  - body velocity, rates, forces, moments: second and third components change sign; the inertia tensor is
-    diagonal (the xz product would change sign twice: unchanged);
-  - Euler angles: C++ euler_quaternion(roll, pitch, yaw) = qz(yaw) qy(-pitch) qx(roll) gives phi = roll,
-    theta = pitch, psi = -yaw (the C++ yaw is positive nose left);
-  - the C++ already evaluates the AdvancedLiftDrag in FRD internally (u, v = -(...), w = -(...), P, Q = -w_y,
-    R = -w_z) and converts back with force[1] = -f[1], force[2] = -f[2]: those two flips cancel here;
-  - velocities: the C++ integrates the ground velocity in the world frame; here u, v, w are relative to the mean
-    wind (which only displaces the aircraft) and gust_b is subtracted for the aerodynamics, as in UltraStick.
-    For a constant wind both give the same motion.
-Control surfaces, WingJEPA / UMN conventions (as UltraStick and pilot.py, so the same autopilot gains apply):
-  - de > 0: elevator trailing edge down, nose down. C++ elevator = -de (its Cm_ctrl > 0: positive = nose up);
-  - da > 0: rolls left. C++ aileron = +da (servo_0 = +da, servo_1 = -da; its Cl per aileron degree is
-    -0.006662: positive already rolls left). The elevons only act as ailerons (their CL and Cm cancel);
-  - dr > 0: trailing edge left, yaws left. C++ rudder = -dr (its Cn_ctrl > 0: positive = yaw right).
-  JOINTS below holds this map.
+  - Euler angles: phi = roll, theta = pitch, psi = -yaw (the C++ yaw is positive nose left);
+  - u, v, w are relative to the mean wind, which only displaces the aircraft; the gusts gust_b are subtracted for the
+    aerodynamics. The C++ integrates the ground velocity: for a constant wind both give the same motion.
 
-Not in the C++ model (zeros or Gazebo-consistent placeholders in forces(), see its docstring): advance ratio J,
-electrical motor power.
+Signs of the control surfaces (JOINTS maps them to the Gazebo joints):
+  - de > 0: elevator trailing edge down, nose down (Gazebo joint = -de);
+  - da > 0: rolls left (servo_0 = +da, servo_1 = -da);
+  - dr > 0: rudder trailing edge left, yaws left (Gazebo joint = -dr).
 
-Modelling decisions (validated with the project, 2026-11-17):
-  - placeholder channels kept in the datasets: J = 0, P_motor = P_shaft = moment_constant * T * omega (Gazebo's
-    reaction torque times the rotor speed, not a physical power: the propulsive efficiency it implies exceeds 1),
-    E_motor its integral. No feature of the world models reads them;
-  - the rotor time constants (12.5 ms up, 25 ms down) are not randomized (the C++ factor scaled them with the
-    servos); only the servo time constant is (servo_tau);
-  - the nominal aircraft has a slowly divergent spiral mode (+0.064 1/s at 15 m/s, doubling in ~11 s; up to
-    +0.1 1/s on the extreme corners): common for small airplanes, the lateral pilot closes the loop;
-  - trim() also solves bank, aileron and rudder (zero sideslip), so it holds the small propeller torque that the
-    C++ 3-unknown trim (pitch, elevator, throttle) ignores; the throttle is the same (0.248 at 15 m/s);
-  - the energy check of scripts/check_dataset.py (--g 9.8) misses the rotor-drag side forces, which are in F_prop and
-    not in the recorded Fy_aero / Fz_aero channels (a few hundredths of a newton).
+Modelling choices:
+  - the motor has no electrical model: P_motor = P_shaft = moment_constant * T * omega, Gazebo's reaction torque times
+    the rotor speed, is not a physical power (it implies a propulsive efficiency above 1), and J is always 0. Both
+    channels are recorded in the datasets, no model reads them;
+  - only the servo time constant is randomized (servo_tau), not the rotor time constants;
+  - the nominal aircraft has a slowly divergent spiral mode (+0.064 1/s at 15 m/s, up to +0.1 1/s on the extreme
+    aircraft), which the lateral autopilot holds;
+  - trim() also solves bank, aileron and rudder, to hold the small propeller torque.
 """
 import numpy as np
 
@@ -124,24 +107,22 @@ def sample_overrides(rng, n, p, ranges=None, is_test=None):
         out["servo_tau"][sel] = p["servo_tau"] * _factor(rng, m, ranges["servo_tau"], test)
         for k, r in ranges["aero"].items():
             aero[k][sel] = _factor(rng, m, r, test)
-    # Ixz (zero: diagonal tensor) and power_scale (= motor_k) are written too, so that the generator's metadata and
-    # the readers of the UltraStick keys (wingjepa/data/windows.py aircraft_params, oracle columns) work unchanged
+    # power_scale is the name of motor_k in the metadata of the datasets
     return dict(mass=out["mass"], Ixx=p["Ixx"] * out["fIxx"], Iyy=p["Iyy"] * out["fIyy"],
                 Izz=p["Izz"] * out["fIzz"], Ixz=np.full(n, float(p.get("Ixz", 0.0))), motor_k=out["motor_k"],
                 power_scale=out["motor_k"], cg_shift=out["cg_shift"], servo_tau=out["servo_tau"], aero_scale=aero)
 
 
 class AdvancedPlane:
-    """Batch of n advanced_planes. p: YAML config (configs/advanced_plane.yaml); tables: unused (UltraStick
-    interface); overrides: dict of per-flight (n,) arrays:
+    """Batch of n aircraft. p: YAML config (configs/advanced_plane.yaml); overrides: dict of per-flight (n,) arrays:
       mass, Ixx, Iyy, Izz, Ixz (kg, kg m2, absolute values);
       motor_k: factor on the motor constant (thrust and its torque); power_scale is accepted as an alias;
       cp: centre-of-pressure position (m, body x, absolute) or cg_shift: CG shift as a fraction of the chord,
-          positive aft (cp = cp0 + cg_shift c, the analog of UltraStick's cg_shift);
+          positive aft (cp = cp0 + cg_shift c);
       servo_tau: servo time constant (s, absolute);
       aero_scale: dict of factors per group of AERO_GROUPS (CL, CD, CY, Cl, Cm, Cmq, Cn, de, da, dr)."""
 
-    def __init__(self, p, n, tables=None, overrides=None):
+    def __init__(self, p, n, overrides=None):
         self.p, self.n = p, n
         o = overrides or {}
         bc = lambda k, d: np.broadcast_to(o.get(k, d), (n,)).astype(float)
@@ -186,17 +167,16 @@ class AdvancedPlane:
     # --- forces and moments --------------------------------------------------------------------
     def forces(self, Y, thr, gust_b):
         """Forces and moments in body FRD axes about the centre of mass. gust_b (n, 3): unsteady wind in body axes.
-        thr is not used (the thrust follows the lagged rotor speed Y[:, OM]); kept for the UltraStick interface.
+        thr is not used: the thrust follows the lagged rotor speed Y[:, OM].
 
-        Keys (same as UltraStick, plus F_prop and the AdvancedLiftDrag internals):
+        Keys of the result:
           F_aero, M_aero (n, 3): AdvancedLiftDrag force and moment (moment about the CG, the lever arm of the
               centre of pressure included);
           T: thrust along +x; F_prop (n, 3) = [T, rotor drag y, rotor drag z]; M_prop (n, 3): reaction torque
               moment_constant T about +x, rolling moment and rotor-drag lever arm;
-          Q_prop = Q_motor = moment_constant T (N m: velocity-controlled motor, the motor torque balances the
-              propeller's), P_shaft = P_motor = Q_prop omega. Gazebo-consistent but not a physical power (its
-              moment_constant gives a propulsive efficiency above 1); no electrical model;
-          Va, alpha, beta: air data at the CG (beta = asin(v / Va)), Va floored at 0.5 m/s as UltraStick;
+          Q_prop = Q_motor = moment_constant T (N m), P_shaft = P_motor = Q_prop omega (not a physical power, see the
+              module docstring);
+          Va, alpha, beta: air data at the CG (beta = asin(v / Va)), Va floored at 0.5 m/s;
           V_ld, alpha_cp, beta_cp: speed in the lift-drag plane and angles at the centre of pressure, as
               AdvancedLiftDrag uses them;
           lift, drag, side (N, including the rate terms); C (n, 6) = [CD, CY, CL, Cl, Cm, Cn] = forces / (qbar S),
@@ -239,7 +219,7 @@ class AdvancedPlane:
                                k["Cm0"] + k["Cma"] * alpha)) + dC[:, 4]
         Cl = k["Clb"] * beta + dC[:, 3]
         Cn = k["Cnb"] * beta + dC[:, 5]
-        # lift along -z of the stability axes, drag along -x (same expressions as UltraStick)
+        # lift along -z of the stability axes, drag along -x
         F_aero = np.stack([lift * sa - drag * ca, side, -lift * ca - drag * sa], 1)
         M_aero = np.stack([(Cl * dyn + rate("Cl")) * S * b,
                            (Cm * dyn + rate("Cm")) * S * c,
@@ -278,7 +258,7 @@ class AdvancedPlane:
         return p["omega_min"] + (p["omega_max"] - p["omega_min"]) * np.clip(thr, 0.0, 1.0)
 
     def derivatives(self, Y, cmd, thr, gust_b, wind_ned, actuator=True):
-        """cmd (n, 3): de, da, dr; thr (n,): throttle; wind_ned (n, 3): mean wind, which only displaces the aircraft."""
+        """dY/dt. cmd (n, 3): de, da, dr; thr (n,): throttle; wind_ned (n, 3): mean wind, no effect on the forces."""
         p = self.p
         F = self.forces(Y, thr, gust_b)
         g, m = p["g"], self.mass
@@ -305,16 +285,14 @@ class AdvancedPlane:
             dY[:, DE:DR + 1] = (cmd - Y[:, DE:DR + 1]) / self.servo_tau[:, None]
         else:
             dY[:, DE:DR + 1] = 0.0
-        # rotor speed: first order toward 10 + 1590 throttle, faster up than down (as the C++: down when the
-        # command is below the state)
+        # rotor speed: first order toward 10 + 1590 throttle, faster up than down
         om_cmd = self.omega_command(thr)
         tau = np.where(om_cmd < Y[:, OM], p["motor_tau_down"], p["motor_tau_up"])
         dY[:, OM] = (om_cmd - Y[:, OM]) / tau
         return dY
 
     def step(self, Y, cmd, thr, gust_b, wind_ned, dt, actuator=True):
-        """One RK4 step (inputs held constant over the step); surfaces and rotor speed clipped after it, as the
-        C++ post_integration."""
+        """One RK4 step (inputs held constant over the step); surfaces and rotor speed clipped after it."""
         p = self.p
         cmd = np.clip(cmd, p["act_min"], p["act_max"])
         thr = np.clip(thr, 0.0, 1.0)
@@ -330,7 +308,7 @@ class AdvancedPlane:
 
     # --- trim -----------------------------------------------------------------------------------
     def trim(self, airspeed, gamma=0.0, h=100.0, psi=0.0, iters=60):
-        """Steady straight flight, calm air, zero sideslip (same as UltraStick.trim).
+        """Steady straight flight, calm air, zero sideslip.
         Unknowns: alpha, de, throttle, omega, phi, da, dr; equations: du, dw, dq, domega, dv, dp, dr = 0.
         Vectorized Levenberg-Marquardt. Returns Y (n, 16), [de, da, dr] (n, 3), throttle (n,), ok (n,)."""
         n = self.n
@@ -379,7 +357,6 @@ def linear_modes(ac, Y, cmd, thr, eps=1e-6):
     idx = [U, V, W, P, Q, R, PHI, TH, PSI]
     Y0 = Y[:1].copy()
     zero = np.zeros((1, 3))
-    f0 = ac.derivatives(Y0, cmd[:1], thr[:1], zero, zero, actuator=False)
     A = np.empty((9, 9))
     for j, sj in enumerate(idx):
         Yp, Ym = Y0.copy(), Y0.copy()
@@ -388,7 +365,6 @@ def linear_modes(ac, Y, cmd, thr, eps=1e-6):
         fp = ac.derivatives(Yp, cmd[:1], thr[:1], zero, zero, actuator=False)
         fm = ac.derivatives(Ym, cmd[:1], thr[:1], zero, zero, actuator=False)
         A[:, j] = (fp[0, idx] - fm[0, idx]) / (2 * eps)
-    del f0
     lon = [0, 2, 4, 7]                                  # u, w, q, theta
     lat = [1, 3, 5, 6]                                  # v, p, r, phi
     return dict(A=A, long=np.linalg.eigvals(A[np.ix_(lon, lon)]), lat=np.linalg.eigvals(A[np.ix_(lat, lat)]),

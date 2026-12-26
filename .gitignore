@@ -1,32 +1,32 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 *.egg-info/
+build/
+dist/
 .venv/
 .pytest_cache/
-# Large data and raw run outputs stay on the cluster; results/ keeps the small evaluation files
+.ruff_cache/
+
+# simulated data and run outputs; results/ and pretrained/ keep the small files
 /data/
 /runs/
-*.pt
+/third_party/
 *.npz
 *.h5
 *.mat
-*.csv
-!results/summary.csv
-slurm-*.out
-*.out
-
-# third-party data (NASA tables of the UMN simulator), fetched by archive/ultrastick/scripts/fetch_umn.sh
-third_party/
-
-# working notes (kept locally)
-docs/*.md
-!docs/IMPLEMENTATION.md
-!docs/RESULTS.md
-
-# editor settings and secrets
-AGENTS.md
-.cursor/
-.env
 *.tgz
-/export/
-export.tgz
+*.pt
+!/pretrained/**/*.pt
+slurm-*.out
+/tools/compare_advanced_cpp/*.csv
+
+# documents of the repository
+/docs/*.md
+!/docs/METHOD.md
+!/docs/RESULTS.md
+
+# editors and secrets
+.vscode/
+.idea/
+.env

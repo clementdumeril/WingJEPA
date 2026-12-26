@@ -1,28 +1,33 @@
-"""Choice of the MPPI settings from a small tuning grid (outputs of scripts/closed_loop.py), frozen afterwards for
-every model of the closed-loop comparison.
+"""Picks the MPPI settings from a small tuning grid, to freeze them for every model of the closed-loop comparison.
 
-Each tuning file holds the same controllers flown with one setting. Score of a setting, averaged over its
-controllers and both aircraft groups: survival first (higher is better), then the tracking cost
-rms_h / 5 m + rms_V / 1 m/s + rms_phi / 5 deg (lower is better). Tune on one flight seed, then compare the models on
-another (closed_loop.py --seed), so that the settings are not fitted to the test flights.
+Input:  outputs of scripts/closed_loop.py, one file per setting, all with the same controllers.
+Output: a JSON file with the best setting (lam, sigma, smooth, w_du), read by closed_loop.py --params-from.
+Score of a setting, averaged over its controllers and both aircraft groups: survival first, then the tracking cost
+rms_h / 5 m + rms_V / 1 m/s + rms_phi / 5 deg. Tune on one flight seed and compare the models on another
+(closed_loop.py --seed), so that the settings are not fitted to the test flights.
 
-Usage: python scripts/pick_mppi.py runs/closed_loop/tune/*.json --out runs/closed_loop/mppi_best.json
+  python scripts/pick_mppi.py runs/closed_loop/tune/*.json --out runs/closed_loop/mppi_best.json
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wingjepa.eval import EXTREME, IN_RANGE  # noqa: E402
 
 KEYS = ("lam", "sigma", "smooth", "w_du")
 
 
 def score(res):
+    """(mean survival, mean tracking cost) of a file of scripts/closed_loop.py, TECS excluded."""
     surv, cost = [], []
     for c, r in res.items():
         if c in ("args", "tecs"):
             continue
-        for g in ("avions_entrainement", "avions_de_test"):
+        for g in (IN_RANGE, EXTREME):
             m = r[g]
             surv.append(m["survival"])
             cost.append(m["rms_h_m"] / 5 + m["rms_V_ms"] + m["rms_phi_deg"] / 5)
@@ -30,9 +35,9 @@ def score(res):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("files", nargs="+")
-    ap.add_argument("--out", required=True)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="+", help="closed_loop.py outputs, one per setting")
+    ap.add_argument("--out", required=True, help="JSON file to write")
     a = ap.parse_args()
     rows = []
     for f in a.files:

@@ -1,37 +1,31 @@
-"""JEPA-type latent world model (docs/model_design.md): TCN encoder, GRU predictor, decoder.
+"""Latent world model: TCN state encoder, recurrent predictor, interchangeable head.
 
-  past: states (B, H, 9) --encoder--> z (B, D)
-  (the encoder sees neither the controls nor the wind, as in SkyJEPA, whose state encoder reads the states only
-  and whose action encoder meets them in the predictor (eq. 7-8))
-  z_k, input_k (controls + wind held constant) --predictor--> z_{k+1}
-  z_k --decoder--> state (B, 9)
-The decoder is the "head": black box (model A, MLP) or physics head (model C, models/physics.py).
+  past states (B, H, 9)            --encoder-->    latent z_0 (B, D)
+  z_k, commands and wind of step k --predictor-->  z_{k+1}
+  latents                          --head-->       states (B, T, 9), normalized
 
-v2 (docs/model_design.md, section 11): 2 s of past (H = 40) and an encoder that sees all of it (dilations
-1, 2, 4, 8, 16: receptive field 63 steps); known aircraft mass and inertias, added to the past summary
-before the last encoder layer (n_ctx = 5). v1: H = 10, dilations 1, 2, 4, no aircraft input.
+The encoder reads the states only; the commands enter through the predictor, as in SkyJEPA (arXiv 2606.23444, eq. 7-8).
+The wind estimate is held at its last measured value over the rollout.
 
-Options aimed at the command response of the latent model (all off by default):
-  predictor="affine"  control-affine predictor z_{k+1} = z_k + f(z_k, w_k) + B(z_k) a_k (AffinePredictor), in place
-                      of the GRU: the command enters linearly, through a gain matrix read from the latent.
-  target_window Ht    the JEPA targets encode only the last Ht states of each future window.
-  head="residual"     control for the physics head: same inputs and integration, no equations of motion.
-                      head_inputs: the inputs it reads at each step, among z (latent), s (carried state) and
-                      u (commands + wind), default "zsu"; "zs", "zu", "su" are the ablations of each input.
-  head="mlpu"         MLP decoder that also reads the commands: state_{k+1} = MLP(z_{k+1}, u_k), no carried state,
-                      no start from the measured state (the black-box decoder with the commands put back).
-  n_inv > 0           inverse-dynamics network g (training only, InverseDynamics): the command u_k read back from
-                      the encoder latents of the true windows ending at k and k+1 and the previous command.
+Heads (WorldModel, argument head):
+  mlp        state_{k+1} = MLP(z_{k+1})
+  mlpu       state_{k+1} = MLP(z_{k+1}, commands and wind of step k)
+  physics    learned aerodynamic coefficients + rigid-body equations (wingjepa/models/physics.py)
+  residual   s_{k+1} = s_k + MLP(z_k, s_k, u_k): inputs of the physics head, no equations of motion (ResidualHead);
+             with head_inputs="su" it is the state-command head, which does not read the latent
+
+Used in training only: target encoder of the asymmetric JEPA (n_priv > 0), inverse-dynamics network (n_inv > 0).
+model_from_config rebuilds the model of a run from its config.json (scripts/train_a.py).
 """
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE, N_WIND
+from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE, N_WIND, Normalizer
 
 
 class CausalBlock(nn.Module):
-    """Dilated causal 1D convolution + activation + residual connection."""
+    """Dilated causal 1D convolution, GELU and residual connection."""
 
     def __init__(self, c_in, c_out, k, d):
         super().__init__()
@@ -87,9 +81,9 @@ def _cat(*parts):
 
 
 class GRUPredictor(nn.Module):
-    """act_channels: action encoder of SkyJEPA (Enc_phi, eq. 7-8 of the paper), a causal TCN over the
-    commands; at each step the GRU receives the encoding of the command window ending at that step
-    instead of the raw command. Part of the predictor, so that it is trained, frozen and reused with it."""
+    """GRU over the latent. With act_channels, the commands go through an action encoder first (Enc_phi of SkyJEPA), a
+    causal TCN: at each step the GRU receives the encoding of the command window ending at that step instead of the raw
+    command. The action encoder belongs to the predictor: trained, frozen and reused with it."""
 
     def __init__(self, n_in=N_CTRL + N_WIND, z_dim=32, act_channels=None, k=3, dilations=(1, 2, 4)):
         super().__init__()
@@ -121,14 +115,10 @@ class GRUPredictor(nn.Module):
 class AffinePredictor(nn.Module):
     """Control-affine predictor, same inputs and interface as GRUPredictor (action encoder included):
       z_{k+1} = z_k + f(z_k, w_k) + B(z_k) a_k
-    a_k (n_a): the action-encoder output of step k (raw normalized commands without the action encoder);
-    w_k (3): the wind; f: MLP (z_dim + 3 -> f_hidden -> z_dim); B: MLP (z_dim -> b_hidden -> z_dim x n_a), so that
-    B(z) = B_0 + a combination of b_hidden learned gain matrices, weighted by functions of z. The command reaches
-    z_{k+1} linearly, through a gain
-    read from the current latent, as in the control-affine form of flight dynamics; the GRU instead mixes it
-    with z through its gates. Last layers of f and B start at zero: the untrained predictor is z_{k+1} = z_k.
-    Size with z_dim 24, the action encoder 4,4,8 and the defaults f_hidden 16, b_hidden 8: 2784 (f 856,
-    B 1928) + 248 (action encoder) = 3032, against 2664 + 248 = 2912 for the GRU."""
+    a_k (n_a): action-encoder output of step k, or the raw normalized commands without action encoder; w_k (3): wind;
+    f: MLP (z_dim + 3 -> f_hidden -> z_dim); B: MLP (z_dim -> b_hidden -> z_dim x n_a). The command reaches z_{k+1}
+    linearly, through a gain read from the current latent, as in the control-affine form of flight dynamics.
+    The last layers of f and B start at zero: the untrained predictor is z_{k+1} = z_k."""
 
     def __init__(self, n_in=N_CTRL + N_WIND, z_dim=32, act_channels=None, k=3, dilations=(1, 2, 4), f_hidden=16,
                  b_hidden=8):
@@ -158,10 +148,10 @@ class AffinePredictor(nn.Module):
 
 
 class InverseDynamics(nn.Module):
-    """Inverse-dynamics network g (training only, --lambda-inv of scripts/train_a.py): normalized command u_k from
-    the encoder latents z_k, z_{k+1} of the TRUE state windows ending at k and k+1, and the previous command
-    u_{k-1}. u_{k-1} gives the persistent part of the command for free, so the latents must hold the change
-    of the command, i.e. its effect on the state between k and k+1."""
+    """Inverse-dynamics network (training only, --lambda-inv of scripts/train_a.py): normalized command u_k from the
+    encoder latents z_k, z_{k+1} of the true state windows ending at k and k+1, and the previous command u_{k-1}.
+    u_{k-1} already gives the persistent part of the command, so the latents have to hold its change, that is its effect
+    on the state between k and k+1."""
 
     def __init__(self, z_dim=32, hidden=32):
         super().__init__()
@@ -173,10 +163,10 @@ class InverseDynamics(nn.Module):
 
 
 class ResidualHead(nn.Module):
-    """Control for the physics head: same inputs (latent z_k, current state, commands and wind), same start
-    from the measured state and same step-by-step integration, but NO equations of motion: the next normalized
-    state is s_{k+1} = s_k + out_scale * MLP(z_k, s_k, u_k). Separates what the physics head gains from Newton-Euler
-    from what it gains from reading (s_k, u_k) and being re-anchored on the measured state."""
+    """The physics head without the equations of motion: same inputs (latent z_k, current state, commands and wind),
+    same start from the measured state, same integration, with s_{k+1} = s_k + out_scale * MLP(z_k, s_k, u_k). It
+    separates what the physics head gains from Newton-Euler and what it gains from reading (s_k, u_k).
+    inputs: subset of z (latent), s (state), u (commands and wind); "su" is the state-command head."""
 
     def __init__(self, z_dim=32, hidden=64, out_scale=0.1, inputs="zsu"):
         super().__init__()
@@ -189,8 +179,7 @@ class ResidualHead(nn.Module):
 
     def forward(self, zs, s0, U, ac=None):
         """zs (B, T, D): latents at the start of each step; s0 (B, 9): last observed state, normalized;
-        U (B, T, 7): normalized future inputs -> predicted states (B, T, 9), raw outputs (B, T, 9).
-        Only the inputs listed in self.inputs are read (the integration from s0 is always kept)."""
+        U (B, T, 7): normalized future inputs -> predicted states (B, T, 9), raw outputs (B, T, 9)."""
         s, out, raws = s0, [], []
         for k in range(U.shape[1]):
             x = dict(z=zs[:, k], s=s, u=U[:, k])
@@ -202,6 +191,8 @@ class ResidualHead(nn.Module):
 
 
 class MLPDecoder(nn.Module):
+    """Two-hidden-layer MLP from the latent (and the inputs, head "mlpu") to the 9 normalized states."""
+
     def __init__(self, z_dim=32, hidden=64, n_out=N_STATE):
         super().__init__()
         self.net = nn.Sequential(nn.Linear(z_dim, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
@@ -212,9 +203,9 @@ class MLPDecoder(nn.Module):
 
 
 def sigreg(z, n_proj=256, n_knots=17, t_max=5.0):
-    """SIGReg (LeJEPA, Balestriero & LeCun 2025): pushes the distribution of the z in a batch towards an
-    isotropic Gaussian. Random projections; for each one, Epps-Pulley statistic: gap between the
-    empirical characteristic function and that of N(0, 1), weighted by exp(-t^2/2)."""
+    """SIGReg (LeJEPA, Balestriero and LeCun 2025, arXiv 2511.08544): pushes the latents z (N, D) of a batch towards an
+    isotropic Gaussian. Epps-Pulley statistic on random projections: gap between the empirical characteristic function
+    and that of N(0, 1), weighted by exp(-t^2/2)."""
     N, D = z.shape
     A = torch.randn(D, n_proj, device=z.device)
     A = A / A.norm(dim=0, keepdim=True)
@@ -226,43 +217,37 @@ def sigreg(z, n_proj=256, n_knots=17, t_max=5.0):
     return torch.trapezoid(err, t, dim=-1).mean() * N
 
 
-# nominal aircraft of --aircraft-input 1 (the Ultra Stick 120, archive/ultrastick/configs/ultrastick120.yaml): the
-# parameters are given as relative deviations from these values, unless the run stored ac_norm
-NOMINAL_AIRCRAFT = (6.804, 0.672485702, 0.889416574, 1.57817209, -0.759258051)
-
-
 def set_aircraft_norm(module, ac_norm):
-    """Aircraft-input normalization of a model (WorldModel, MLPDirect): ac_norm = {"mean": [5], "std": [5]}, the
-    statistics of the training flights stored in config.json by scripts/train_a.py, or None for the runs made
-    before it (Ultra Stick nominal). Buffers outside the state dict: rebuilt from the config."""
-    module.register_buffer("ac_nominal", torch.tensor(NOMINAL_AIRCRAFT), persistent=False)
+    """Normalization of the aircraft input of a model (WorldModel, MLPDirect): ac_norm = {"mean": [5], "std": [5]}, the
+    statistics of the training flights stored in config.json by scripts/train_a.py; None for a model without aircraft
+    input. The buffers stay outside the state dict: they are rebuilt from the config."""
+    if module.n_ctx and ac_norm is None:
+        raise ValueError("a model with the aircraft input needs ac_norm (config.json)")
     for k in ("mean", "std"):
         v = None if ac_norm is None else torch.tensor(ac_norm[k], dtype=torch.float32)
         module.register_buffer(f"ac_{k}", v, persistent=False)
 
 
 def aircraft_input(module, ac):
-    """Aircraft parameters (B, 5) -> model input (B, 5), None without aircraft input: standardized with the
-    training statistics (ac_norm), or, for the older runs, relative deviation from the Ultra Stick nominal / 0.3
-    (for the advanced_plane, about -2.8 with a small spread, and Ixz constant)."""
+    """Aircraft parameters (B, 5) -> standardized model input (B, 5), None for a model without aircraft input."""
     if not module.n_ctx:
         return None
-    if module.ac_mean is not None:
-        return (ac[:, :5] - module.ac_mean) / module.ac_std
-    return (ac[:, :5] / module.ac_nominal - 1) / 0.3
+    return (ac[:, :5] - module.ac_mean) / module.ac_std
 
 
 class WorldModel(nn.Module):
-    """head = "mlp" (black-box decoder), "physics" (physics head, prior and norm required) or "residual" (same
-    inputs and integration as the physics head, without the equations of motion: ResidualHead).
-    correction, param_bound: kind of physics correction (models/physics.py: "free" or "param").
-    act_channels: the predictor receives the commands through an action encoder (SkyJEPA's Enc_phi).
+    """Encoder, predictor and head.
+
+    head: "mlp", "mlpu", "physics" (needs prior and norm) or "residual"; head_inputs: inputs of the residual head.
+    correction, param_bound: kind of physics correction, "free" or "param" (wingjepa/models/physics.py).
+    act_channels: channels of the action encoder; None: the predictor reads the raw commands.
     predictor: "gru" (GRUPredictor) or "affine" (AffinePredictor).
-    target_window: length of the windows encoded as JEPA targets (default 0: H, the context length).
-    n_priv > 0: asymmetric JEPA, a separate target encoder reads the clean future windows and n_priv privileged
-    simulator parameters (training only: in use, only the encoder, the predictor and the head run).
-    n_inv > 0: inverse-dynamics network of that hidden width (training only, InverseDynamics).
-    ac_norm: mean and std of the aircraft input (set_aircraft_norm), None = Ultra Stick nominal."""
+    n_ctx, ac_norm: 5 and its normalization when the encoder reads the mass and the inertias, else 0 and None.
+    n_env, env_dim: size of the radar image and of its encoding (storm data), 0 without radar.
+    target_window: length of the windows encoded as JEPA targets (0: H, the context length).
+    n_priv > 0: asymmetric JEPA, a separate target encoder reads the clean future windows and n_priv simulator
+    parameters (training only).
+    n_inv > 0: inverse-dynamics network of that hidden width (training only)."""
 
     def __init__(self, z_dim=32, tcn_channels=(16, 16, 32), k=3, dilations=(1, 2, 4), dec_hidden=64,
                  n_ctx=0, head="mlp", prior=None, norm=None, out_scale=0.1, n_sub=1, act_channels=None, n_priv=0,
@@ -310,7 +295,7 @@ class WorldModel(nn.Module):
     @staticmethod
     def future_inputs(seq, H, hold_wind=True):
         """Predictor inputs for the future steps: controls actually applied, and estimated wind
-        HELD CONSTANT at its last known value (in use, the future wind is not known).
+        held at its last known value (in flight, the future wind is not known).
         hold_wind=False: the wind of each step is given ("known wind" evaluation)."""
         ctrl = seq[:, H - 1:-1, N_STATE:N_STATE + N_CTRL]            # control applied from k to k+1
         if hold_wind:
@@ -330,7 +315,7 @@ class WorldModel(nn.Module):
         return self.latents(seq, H, hold_wind, ac)[1]
 
     def head_states(self, z0, zs, U, seq, H, ac=None):
-        """Normalized predicted states (B, T, 9) and, for the physics head, raw outputs of the correction."""
+        """Normalized predicted states (B, T, 9) and raw outputs of the physics or residual head (None for the MLPs)."""
         if self.head == "mlp":
             return self.decoder(zs), None
         if self.head == "mlpu":                                       # z_{k+1} with the command applied from k
@@ -339,16 +324,14 @@ class WorldModel(nn.Module):
         return self.decoder(zk, seq[:, H - 1, :N_STATE], U, ac)
 
     def predict_states(self, seq, H, hold_wind=True, ac=None):
+        """seq: (B, H+T, 16 [+ radar]) normalized -> predicted normalized states (B, T, 9), raw head outputs or None."""
         z0, zs, U = self.latents(seq, H, hold_wind, ac)
         return self.head_states(z0, zs, U, seq, H, ac)
 
     def target_latents(self, seq, H, ac=None, priv=None):
-        """Encoder applied to the true state windows ending at t+1..t+T -> (B, T, D).
-        With target_window Ht < H, each target window holds only the last Ht steps: a window of H steps shares
-        H - k of them with the context, so a latent of the slow content of the past is already a good target.
-        The causal encoder takes any window length (left zero padding, i.e. the normalized mean, before it).
-        Asymmetric JEPA (target_encoder): the target encoder instead, with the normalized privileged parameters
-        priv (B, n_priv) as its context."""
+        """JEPA targets: encoder applied to the true state windows ending at t+1..t+T -> (B, T, D).
+        target_window Ht < H: each window holds the last Ht steps only, so that it shares fewer steps with the context.
+        Asymmetric JEPA: the separate target encoder instead, with the normalized parameters priv (B, n_priv)."""
         Ht = min(self.target_window or H, H)
         win = seq[:, H - Ht + 1:, :N_STATE].unfold(1, Ht, 1)          # (B, T, 9, Ht), ending at t+1..t+T
         B, T = win.shape[:2]
@@ -362,8 +345,7 @@ class WorldModel(nn.Module):
         return z.reshape(B, T, -1)
 
     def true_latents(self, seq, H, ac=None):
-        """Encoder (the context one, full H windows) applied to the true state windows ending at t..t+T
-        -> (B, T + 1, D): the z_k of the inverse-dynamics loss."""
+        """Encoder applied to the true state windows ending at t..t+T -> (B, T + 1, D), for the inverse dynamics."""
         win = seq[:, :, :N_STATE].unfold(1, H, 1)                     # (B, T + 1, 9, H), ending at t..t+T
         B, T1 = win.shape[:2]
         c = self.ctx(ac)
@@ -372,55 +354,54 @@ class WorldModel(nn.Module):
         return self.encoder(win.reshape(B * T1, N_STATE, H).transpose(1, 2), c).reshape(B, T1, -1)
 
     def inverse_loss(self, seq, H, ac=None):
-        """Inverse-dynamics loss: mean squared error of g(z_k, z_{k+1}, u_{k-1}) on the normalized command u_k
-        (applied from k to k+1), k = t..t+T-1, with z_k from true_latents (true windows, not the predicted
-        latents: the predictor receives u_k, reading it back from its output would teach nothing)."""
+        """Mean squared error of the inverse dynamics on the normalized commands u_k, k = t..t+T-1. Latents of the true
+        windows, not the predicted ones: the predictor receives u_k, so reading it back would teach nothing."""
         z = self.true_latents(seq, H, ac)
         u = seq[:, H - 2:-1, N_STATE:N_STATE + N_CTRL]               # u_{t-1}..u_{t+T-1}
         return ((self.inverse(z[:, :-1], z[:, 1:], u[:, :-1]) - u[:, 1:]) ** 2).mean()
 
     def n_params(self):
-        parts = [("encodeur", self.encoder), ("predicteur", self.predictor), ("decodeur", self.decoder)]
+        """Number of parameters of each part."""
+        parts = [("encoder", self.encoder), ("predictor", self.predictor), ("head", self.decoder)]
         if self.env is not None:
-            parts.append(("encodeur_radar", self.env))
+            parts.append(("radar_encoder", self.env))
         if self.target_encoder is not None:                          # training only, not part of the flown model
-            parts.append(("encodeur_cible", self.target_encoder))
+            parts.append(("target_encoder", self.target_encoder))
         if self.inverse is not None:                                 # training only, not part of the flown model
-            parts.append(("dynamique_inverse", self.inverse))
+            parts.append(("inverse_dynamics", self.inverse))
         return {k: sum(p.numel() for p in m.parameters()) for k, m in parts}
 
 
-# architecture options of earlier studies, removed from this code (they are in the tag ultrastick-final):
-# config.json key -> the value that means "off"; the last one only changes the physics head. A run that used one of
-# them cannot be rebuilt here. (Training-only options, such as the EMA target encoder, do not matter for loading.)
-# The residual head and the "param" correction were removed, then restored with the same layers.
+# architecture options that this version no longer has (config.json key -> "off" value): a run that used one of them is
+# refused instead of being rebuilt with the wrong network. oracle_params only concerns the physics head.
 REMOVED_OPTIONS = dict(action_history=0, context_dim=0, oracle_params=0)
-KEPT_CORRECTIONS = ("free", "param")                                 # physics head; "porth" was removed
-INV_HIDDEN = 32                     # hidden width of the inverse-dynamics network of the runs with lambda_inv > 0
+CORRECTIONS = ("free", "param")     # physics head
+INV_HIDDEN = 32                     # hidden width of the inverse-dynamics network (--lambda-inv)
+
+
+def _ints(v, default):
+    """"8,8,16" -> (8, 8, 16)."""
+    return tuple(int(x) for x in str(v).split(",")) if v is not None else default
 
 
 def model_from_config(cfg, prior=None):
-    """Rebuild the model of a run (config.json). v1 runs lack the v2 keys: v1 values are used, and runs older than
-    an option lack its key: its default (off) is used."""
+    """Rebuild the model of a run from its config.json. An option missing from the config is off."""
     physics = cfg.get("head") == "physics"
-    keys = list(REMOVED_OPTIONS)[:2] + (list(REMOVED_OPTIONS)[2:] if physics else [])
+    keys = [k for k in REMOVED_OPTIONS if physics or k != "oracle_params"]
     used = [f"{k}={cfg[k]}" for k in keys if cfg.get(k) not in (None, REMOVED_OPTIONS[k])]
-    if physics and cfg.get("correction", "free") not in KEPT_CORRECTIONS:
+    if physics and cfg.get("correction", "free") not in CORRECTIONS:
         used.append(f"correction={cfg['correction']}")
     if used:
-        raise ValueError(f"this run uses {', '.join(used)}, removed from this version of the code: "
-                         f"check out the tag ultrastick-final to load it")
-    if cfg.get("mode") == "mlp_direct":                              # plain MLP baseline, no latent
+        raise ValueError(f"this run uses {', '.join(used)}, removed from this version of the code")
+    if cfg.get("mode") == "mlp_direct":                              # MLP on the state, no latent
         from wingjepa.models.mlp_direct import MLPDirect
         return MLPDirect.from_config(cfg)
-    from wingjepa.data.windows import Normalizer
-    ints = lambda v, d: tuple(int(x) for x in str(v).split(",")) if v is not None else d
-    return WorldModel(z_dim=cfg["z_dim"], tcn_channels=ints(cfg.get("channels"), (16, 16, 32)),
-                      dilations=ints(cfg.get("dilations"), (1, 2, 4)),
+    return WorldModel(z_dim=cfg["z_dim"], tcn_channels=_ints(cfg.get("channels"), (16, 16, 32)),
+                      dilations=_ints(cfg.get("dilations"), (1, 2, 4)),
                       n_ctx=5 if cfg.get("aircraft_input") else 0, head=cfg.get("head", "mlp"),
                       prior=prior or cfg.get("prior"), norm=Normalizer.from_dict(cfg["norm"]),
                       out_scale=cfg.get("out_scale", 0.1), n_sub=cfg.get("n_sub", 1),
-                      act_channels=ints(cfg.get("act_channels"), None) if cfg.get("action_encoder") else None,
+                      act_channels=_ints(cfg.get("act_channels"), None) if cfg.get("action_encoder") else None,
                       n_priv=int(cfg.get("n_priv") or 0) if cfg.get("target_priv") else 0,
                       predictor=cfg.get("predictor") or "gru", target_window=int(cfg.get("target_window") or 0),
                       correction=cfg.get("correction") or "free", param_bound=float(cfg.get("param_bound") or 0.0),

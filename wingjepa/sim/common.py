@@ -1,4 +1,4 @@
-"""Pieces shared by the aircraft simulators (advanced_plane.py, and the archived Ultra Stick model).
+"""State layout, atmosphere and frames of the flight simulator.
 
 State Y (n, 16): u v w | p q r | phi theta psi | north east h | de da dr (positions) | omega (propeller)
 """
@@ -16,6 +16,7 @@ def isa_density(h):
 
 
 def load_config(path):
+    """YAML file -> dict."""
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 

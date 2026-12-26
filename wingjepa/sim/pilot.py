@@ -1,19 +1,17 @@
-"""Command generation (3D): TECS autopilot + lateral pilot + envelope protection.
+"""Commands of the recorded flights: TECS and lateral autopilots, random setpoints, excitations and disturbances.
 
-Everything is drawn in advance per flight as profiles (n, K) on the command grid (20 Hz):
-  - longitudinal: h_ref / V_ref setpoints, additive elevator / throttle disturbances,
-    "open loop" (autopilot frozen) and "engine off" windows;
-  - lateral: bank setpoint phi_ref (straight line, turns and circles, S-turns),
-    additive aileron / rudder disturbances.
-Flight types: 0 = steady, 1 = excitation (2-1-1, 3-2-1-1, doublets, on the 4 controls),
-2 = random setpoints tracked by the TECS, 3 = smoothed random commands.
-The envelope protection (in the generator) cancels maneuvers and disturbances near stall.
+Everything random is drawn in advance per flight, as profiles (n, K) on the 20 Hz command grid (make_profiles):
+  - longitudinal: altitude and airspeed setpoints, elevator and throttle added to the autopilot, windows where the
+    autopilot is frozen (open_loop) or the engine is off;
+  - lateral: bank setpoint (straight, turns and circles, S-turns), aileron and rudder added to the autopilot.
+Flight types: 0 steady, 1 excitation (2-1-1, 3-2-1-1 and doublets on the four controls), 2 random setpoints,
+3 smoothed random commands. The envelope protection of scripts/generate_flights.py cancels all of them near the stall.
 """
 import numpy as np
 
 STABLE, EXCITATION, REFERENCES, RANDOM = range(4)
-TYPE_NAMES = ["stabilise", "excitation", "consignes", "aleatoire"]
-LAT_NAMES = ["droit", "virages", "virages_S"]
+TYPE_NAMES = ["steady", "excitation", "setpoints", "random"]
+LAT_NAMES = ["straight", "turns", "S-turns"]
 
 MULTISTEP = {"2-1-1": [(2, 1), (1, -1), (1, 1)],
              "3-2-1-1": [(3, 1), (2, -1), (1, 1), (1, -1)],
@@ -36,6 +34,7 @@ def _windows(rng, K, dt, rate_per_min, dur_range):
 
 
 def _ou(rng, K, dt, tau, sigma):
+    """Ornstein-Uhlenbeck series (K,) of standard deviation sigma and correlation time tau."""
     a = np.exp(-dt / tau)
     x, out = 0.0, np.empty(K)
     for k in range(K):
@@ -45,6 +44,7 @@ def _ou(rng, K, dt, tau, sigma):
 
 
 def make_profiles(rng, n, K, dt, cfg, h0, V0):
+    """Profiles of n flights of K steps. cfg: the `pilot` section of a data config; h0, V0 (n,): initial setpoints."""
     c, lc = cfg, cfg["lateral"]
     types = rng.choice(4, size=n, p=np.array(c["type_probs"]) / np.sum(c["type_probs"]))
     lat = rng.choice(3, size=n, p=np.array(lc["mode_probs"]) / np.sum(lc["mode_probs"]))
@@ -116,8 +116,7 @@ class TECS:
     Inner attitude loop              : de = de_ff - k_th (theta_cmd - theta) + k_q (q - q_ref)
       (q_ref: pitch rate of a coordinated turn)
     Engine off: attitude holds the speed (speed priority), as in a glide.
-    Angle-of-attack limiter (like an autopilot): outside [alpha_floor, alpha_ceil], the elevator brings
-    the angle of attack back into range (avoids overly abrupt pull-ups and dives).
+    Angle-of-attack limiter: outside [alpha_floor, alpha_ceil], the elevator brings the angle of attack back.
     Per-flight feedforwards (thr_ff, theta_ff, de_ff): trim values at the start.
     """
 
@@ -161,8 +160,8 @@ class TECS:
 
 
 def lateral(phi_ref, phi, p, r, r_ref, beta, gains, da_ff, dr_ff):
-    """Lateral pilot: bank through the ailerons, coordinated turn through the rudder.
-    UMN conventions: da > 0 -> roll left; dr > 0 (TEL) -> yaw left."""
+    """Lateral autopilot: bank through the ailerons, coordinated turn through the rudder (da > 0 rolls left, dr > 0
+    yaws left)."""
     k = gains
     da = da_ff - k["k_phi"] * (phi_ref - phi) + k["k_p"] * p
     dr = dr_ff + k["k_r"] * (r - r_ref) - k["k_beta"] * beta

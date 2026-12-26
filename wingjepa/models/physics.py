@@ -1,34 +1,24 @@
-"""Physics head of model C (docs/model_design.md, section 11).
+"""Physics head: learned aerodynamic coefficients inside the rigid-body equations.
 
-It replaces the MLP decoder. Instead of reading the state back out of each predicted latent, it CARRIES a
-physical state x_k = (u, v, w, p, q, r, phi, theta) and advances it with the 3D Newton equations:
+Instead of decoding each latent, the head carries a physical state x_k = (u, v, w, p, q, r, phi, theta), starting from
+the last measured one:
 
-  forces and moments = prior (aero coefficients + thrust, function of x_k and the controls)
-                       + learned correction (6 coefficients, function of the latent z_k, x_k, the controls)
-  x_{k+1} = RK4 of the equations of motion over 0.05 s, with the TRUE mass and the TRUE inertias.
+  forces and moments = prior (aerodynamic coefficients and thrust, functions of x_k and the commands)
+                       + learned correction (6 body-axis coefficients, function of the latent z_k, x_k and the commands)
+  x_{k+1} = RK4 step of the Newton-Euler equations over 50 ms, with the true mass and inertias of the aircraft
 
-(u, v, w): velocity relative to the mean air mass, in body axes. With a constant mean wind, its
-equations are those of flight without wind (same convention as the simulator); gusts and turbulence are
-unknown to the head, the correction can account for them through the latent.
-The correction is expressed as dimensionless coefficients in body axes (CX, CY, CZ, Cl, Cm, Cn),
-multiplied by the dynamic pressure: this is the natural form of an aero error (more draggy aircraft,
-more effective control surface...). It is initialized to zero: at the start, the head is exactly the prior.
-Control surfaces: the commands are used (first-order actuators with a 0.02 s time constant, faster than the step).
+(u, v, w) is the velocity relative to the mean air mass, in body axes, so a constant wind drops out of the equations;
+gusts and turbulence are unknown to the head. The correction (CX, CY, CZ, Cl, Cm, Cn) is multiplied by the dynamic
+pressure and starts at zero: the untrained head is the prior. The surfaces are taken at their commanded angles.
 
-The prior is a model linear in its parameters, with coefficients in stability axes like the NASA tables
-(regressors: TERMS). The SkyJEPA suite uses the null prior with the geometry of the advanced_plane
-(configs/priors/advanced_plane_nul.json): all the aerodynamics is learned. The fitted, generic and wrong priors of
-the Ultra Stick study were built by archive/ultrastick/scripts/fit_prior.py.
+The prior is linear in its parameters, with coefficients in stability axes (regressors: TERMS). The runs of
+docs/RESULTS.md use the null prior, with the geometry of the aircraft only (configs/priors/advanced_plane_nul.json): all the
+aerodynamics is learned.
 
-correction="param" (identification head): no free forces. From z_0 alone, the network outputs ONCE PER PREDICTION
-a change of each of the 38 prior coefficients (stability derivatives, control effectiveness, thrust curve):
-c = c_prior + scale * delta, scale = |c_prior| + 10 % of the mean |c| of its group. The physics then propagates the
-state with these coefficients, nothing is added step by step: the network can only identify the aircraft, the
-equations carry the dynamics. Needs a prior with structure: with the null prior every scale is ~1e-6 and the
-coefficients cannot move.
-param_bound B > 0: delta = B * tanh(out_scale * raw / B), each coefficient stays within +-B * scale of the prior
-(same as unbounded for small changes). Without it, a poor prior can push coefficients through a sign change, the
-dynamics diverge and the training stops learning.
+correction="param" (identification): no force is added step by step. From z_0 alone, the network outputs once per
+prediction a change of each of the 38 prior coefficients, c = c_prior + scale * delta with
+scale = |c_prior| + 10 % of the mean |c| of its group. It needs a prior with structure: with the null prior every scale
+is about 1e-6. param_bound B > 0 keeps each change within +-B scales (delta = B tanh(out_scale * raw / B)).
 """
 import math
 
@@ -38,7 +28,7 @@ import torch.nn as nn
 from wingjepa.data.windows import N_CTRL, N_STATE, N_WIND
 
 COEFS = ["CD", "CY", "CL", "Cl", "Cm", "Cn", "T"]
-# regressor names, for readable prior files
+# names of the regressors, in the order of the prior files
 TERMS = {
     "CL": ["1", "alpha", "alpha2", "de", "qhat"],
     "CD": ["1", "alpha", "alpha2", "beta2", "|de|", "|da|", "|dr|"],
@@ -65,8 +55,7 @@ def regressors(alpha, beta, de, da, dr, phat, qhat, rhat, thr, Va):
 
 class PhysicsHead(nn.Module):
     """prior: dict (configs/priors/*.json) with coef {name: list}, rho, S, b, c, g.
-    norm_mean, norm_std: normalization of the 16 quantities (to read the inputs and return normalized
-    outputs, like the MLP decoder)."""
+    norm_mean, norm_std: normalization of the 16 quantities; the head reads and returns normalized states."""
 
     def __init__(self, prior, norm_mean, norm_std, z_dim=32, hidden=64, out_scale=0.1, n_sub=1, dt=0.05,
                  correction="free", param_bound=0.0):
@@ -114,7 +103,7 @@ class PhysicsHead(nn.Module):
             i += len(R[k])
         qS = 0.5 * self.rho * Va * Va * self.S
         ca, sa = torch.cos(alpha), torch.sin(alpha)
-        # stability axes -> body axes (as in UltraStick.forces)
+        # stability axes -> body axes
         CX = -ca * C["CD"] + sa * C["CL"] + C["T"] / qS
         CZ = -sa * C["CD"] - ca * C["CL"]
         Cl = ca * C["Cl"] - sa * C["Cn"]
@@ -130,13 +119,14 @@ class PhysicsHead(nn.Module):
         return Va, torch.atan2(w, u), torch.atan2(v, torch.sqrt(u * u + w * w + 1e-6))
 
     def from_features(self, s):
-        """Physical state (B, 8) from the 9 UNnormalized quantities."""
+        """Physical state (B, 8) from the 9 state quantities in physical units."""
         Va, al, be = s[:, 0], s[:, 1], s[:, 2]
-        uvw = torch.stack([Va * torch.cos(al) * torch.cos(be), Va * torch.sin(be), Va * torch.sin(al) * torch.cos(be)], -1)
+        uvw = torch.stack([Va * torch.cos(al) * torch.cos(be), Va * torch.sin(be),
+                           Va * torch.sin(al) * torch.cos(be)], -1)
         return torch.cat([uvw, s[:, 3:8]], -1)
 
     def to_features(self, x, wind_down):
-        """9 UNnormalized quantities (B, 9); vertical speed = air + vertical wind (downward)."""
+        """9 state quantities in physical units (B, 9); vertical speed = air-relative climb rate - downward wind."""
         Va, al, be = self.air_data(x)
         u, v, w, phi, th = x[:, 0], x[:, 1], x[:, 2], x[:, 6], x[:, 7]
         hdot = u * torch.sin(th) - v * torch.sin(phi) * torch.cos(th) - w * torch.cos(phi) * torch.cos(th) - wind_down
@@ -162,7 +152,7 @@ class PhysicsHead(nn.Module):
         du = r * v - q * w - g * st + C[:, 0] * qS / m
         dv = p * w - r * u + g * ct * sf + C[:, 1] * qS / m
         dw = q * u - p * v + g * ct * cf + C[:, 2] * qS / m
-        # moments; inertia [[Ixx 0 -Ixz] [0 Iyy 0] [-Ixz 0 Izz]] (UMN convention, as in the simulator)
+        # moments; inertia [[Ixx 0 -Ixz] [0 Iyy 0] [-Ixz 0 Izz]], as in the simulator
         Mx, My, Mz = C[:, 3] * qS * self.b, C[:, 4] * qS * self.c, C[:, 5] * qS * self.b
         hx, hy, hz = Ixx * p - Ixz * r, Iyy * q, Izz * r - Ixz * p          # I omega
         ex = Mx - (q * hz - r * hy)                                          # M - omega x (I omega)
@@ -194,10 +184,9 @@ class PhysicsHead(nn.Module):
         return raw * self.out_scale, raw
 
     def compile_step(self):
-        """Compile one integration step (RK4 stages, prior, Newton-Euler) into fused kernels with
-        torch.compile. The step is otherwise a few hundred tiny tensor operations, whose fixed cost
-        dominates the training time. Only the step is compiled, not the loop over the horizon, so the
-        curriculum (horizon growing during training) does not trigger recompilations."""
+        """Compile one integration step (RK4, prior, Newton-Euler) with torch.compile: it is a few hundred small tensor
+        operations whose fixed cost dominates the training time. The loop over the horizon is not compiled, so a
+        horizon that grows during training does not trigger recompilations."""
         self._step = torch.compile(self.step, dynamic=False)
         return self
 
@@ -219,8 +208,7 @@ class PhysicsHead(nn.Module):
             if self.mode != "param":
                 dC, raw = self.correction(zs[:, k], s_n, U[:, k])
                 raws.append(raw)
-            # contiguous copy: a strided view of Uph changes stride with the horizon T, and every new
-            # stride would make the compiled step recompile (then fall back to the slow path)
+            # contiguous copy: the stride of a view of Uph changes with the horizon and would trigger a recompilation
             wd = Uph[:, k, N_CTRL + 2]
             hd_start = self.to_features(x, wd)[:, 8]
             x = self._step(x, Uph[:, k, :N_CTRL].contiguous(), dC, ac)

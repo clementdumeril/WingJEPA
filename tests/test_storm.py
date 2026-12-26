@@ -1,15 +1,17 @@
-"""Storm cells (wingjepa/sim/storm.py) and their use by scripts/generate_flights.py."""
-import os
-import sys
+"""Storm cells (wingjepa/sim/storm.py), their use by scripts/generate_flights.py, and the models that read the radar."""
 from pathlib import Path
 
 import numpy as np
+import torch
 import yaml
+from generate_flights import CHANNELS, simulate
+
+from wingjepa.data.windows import Normalizer
+from wingjepa.models.jepa import WorldModel
+from wingjepa.models.mlp_direct import MLPDirect
+from wingjepa.sim.storm import Storm, radar_names, stages
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-from wingjepa.sim.storm import Storm, radar_names, stages  # noqa: E402
 
 CFG = yaml.safe_load(open(ROOT / "configs/data_storm.yaml", encoding="utf-8"))
 
@@ -77,13 +79,8 @@ def test_radar_sees_a_cell_ahead_not_behind():
 
 
 def test_generate_flights_with_storm():
-    from generate_flights import CHANNELS, simulate
-    cwd = os.getcwd()
-    os.chdir(ROOT)
-    try:
-        rec, meta, ch = simulate(np.random.default_rng(3), 6, 3.0, 2, CFG)
-    finally:
-        os.chdir(cwd)
+    cfg = dict(CFG, sim=dict(CFG["sim"], warmup_s=1))
+    rec, meta, ch = simulate(np.random.default_rng(3), 6, 3.0, 2, cfg)
     n_rad = CFG["storm"]["radar"]["n_range"] * CFG["storm"]["radar"]["n_bearing"]
     assert len(ch) == len(CHANNELS) + 4 + n_rad and rec.shape == (6, 60, len(ch))
     assert np.isfinite(rec).all() and "storm_cells" in meta
@@ -92,10 +89,6 @@ def test_generate_flights_with_storm():
 
 
 def _models(n_env):
-    import torch
-    from wingjepa.data.windows import Normalizer
-    from wingjepa.models.mlp_direct import MLPDirect
-    from wingjepa.models.jepa import WorldModel
     torch.manual_seed(0)
     norm = Normalizer(np.zeros(16), np.ones(16))
     mlp = MLPDirect(11, n_env=n_env)
@@ -106,7 +99,6 @@ def _models(n_env):
 
 
 def test_radar_models_read_the_radar_blind_ones_ignore_it():
-    import torch
     n_env, H, T = 96, 11, 6
     seq = torch.randn(5, H + T, 16)
     rad = torch.rand(5, H + T, n_env)
@@ -123,11 +115,3 @@ def test_radar_models_read_the_radar_blind_ones_ignore_it():
         assert torch.allclose(mlp.predict_states(seq_r, H)[0], mlp.predict_states(late, H)[0])
         assert torch.allclose(wm.predict_states(seq_r, H)[0], wm.predict_states(late, H)[0])
         assert not torch.allclose(wm.target_latents(seq_r, H), wm.target_latents(late, H))
-
-
-def test_normalizer_passes_the_radar_through():
-    from wingjepa.data.windows import Normalizer
-    norm = Normalizer(np.arange(16.0), np.full(16, 2.0))
-    X = np.random.default_rng(0).random((3, 4, 16 + 96)).astype(np.float32)
-    Y = norm(X)
-    assert np.allclose(Y[..., :16], (X[..., :16] - np.arange(16.0)) / 2) and np.array_equal(Y[..., 16:], X[..., 16:])

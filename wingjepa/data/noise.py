@@ -1,4 +1,4 @@
-"""Sensor noise models on the measured states, for robustness tests (evaluation and closed loop).
+"""Sensor noise on the measured states, for the evaluation (eval_skyjepa.py) and the flights (closed_loop.py).
 
 Kinds, each with one level s (for the additive kinds: in units of the per-state std of the training
 statistics, so the noise on state j has std s * std_j):

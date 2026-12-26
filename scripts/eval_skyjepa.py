@@ -1,46 +1,29 @@
-"""Open-loop metrics of SkyJEPA (arXiv 2606.23444, Sec. VI-A/B), computed on our fixed-wing test flights.
+"""Open-loop evaluation of trained models on the test flights, with the metrics of SkyJEPA (arXiv 2606.23444, Sec. VI).
 
-For each model and each aircraft group of the set:
-  - curves vs rollout step k (Fig. 8 and Table III of the paper): RMS 3D position error [m], RMS inertial velocity
-    error [m/s], RMS attitude error [deg] (geodesic angle ||log(R_true^T R_pred)||), normalized state RMSE
-    e_k = sqrt(mean over the 9 states of ((pred - true) / std)^2);
-  - compounding ratio CR_k = e_k(open-loop rollout) / e_k(teacher-forced), where the teacher-forced prediction of
-    step t+k is the one-step prediction from the true window ending at t+k-1, and error growth
-    ER_k = mean(e_k - e_{k-1}) (Fig. 6, Eqs. 29-30);
-  - the same normalized error for a predictor that always outputs the training mean of each state
-    (state_rmse_norm_mean_predictor): the level a rollout reaches when it no longer predicts anything;
-  - temporal straightening (Fig. 7): mean cosine similarity of consecutive latent velocities z_{k+1} - z_k of the
-    predicted latent trajectory, per rollout (mean and quartiles);
-  - observation-noise robustness (Fig. 9): Gaussian noise of sigma * std added to the past states only, median over
-    rollouts of the normalized state RMSE over the first --noise-horizon-s seconds. --noise-kinds adds noise kinds
-    not seen in training (wingjepa/data/noise.py), on the same rollouts and levels: bias (constant offset per
-    rollout and state), colored (AR(1), coefficient --noise-rho per step) and dropout (the level is then the
-    probability that a measurement is lost, sample and hold). The Gaussian test is always run (key
-    noise_robustness); the other kinds go to noise_robustness_<kind>, their settings to noise_settings (both absent
-    by default, so the default output is unchanged). Each kind has its own fixed seed, and the same realization
-    is used for every model and level.
-    --noise-levels: other levels than the default 0, 0.05, 0.1, 0.2, 0.5 (e.g. up to 2, past where every model
-    breaks); dropout keeps only the levels <= 1. When the levels differ from the default they are recorded in
-    noise_settings.
-Options for the comparisons across datasets and the partially observed tests (all off by default):
-  --std-from RUN: one common per-state std (that run's training statistics) for the normalized errors and the noise
-    levels of every model, instead of each model's own: models trained on different datasets then share units.
-  --realistic-noise 1: realistic sensor noise (wingjepa/data/sensors.py: white noise + offset per rollout, physical
-    units) at 0, 1, 2 and 4 times its nominal level on the past states, all states measured; position and attitude
-    errors in metres and degrees at 1, 1.5, 3 and 5 s, and normalized state error at 1 s (key noise_realistic).
-  --obs realistic: every rollout starts from what the aircraft measures (alpha, beta unmeasured, realistic noise,
-    fixed draw), for the models trained with train_a.py --obs realistic; the truth stays clean.
-  --z-ablation zero|shuffle: for the physics-head models only (others skipped), the latent read by the head is set
-    to zero or shuffled across rollouts (same permutation for all its steps): how much the head uses the latent.
-  --hold-out DIR: instead of the models, evaluate the persistence baseline (every future state equals the last
-    measured one; H and the normalization of the first --models run) and write DIR/eval_skyjepa_<set><tag>.json:
-    what an open-loop score is worth when the model ignores the commands and predicts nothing.
-Kinematics: heading integrated from the predicted rates, air velocity rotated to north-east-up plus the last wind
-estimate held; truth from the simulator (north, east, altitude, heading).
+Each rollout starts from 0.55 s of measured flight, and the model predicts --horizon-s seconds from the commands alone.
+Per model and aircraft group (in the training ranges, outside them), against the rollout step k:
+  - RMS errors of position [m], inertial velocity [m/s] and attitude [deg], and normalized state error
+    e_k = sqrt(mean over the 9 states of ((prediction - truth) / std)^2). The heading and the position are integrated
+    from the predicted states and the last wind estimate;
+  - state_rmse_norm_teacher_forced: the same error for one-step predictions from the true past;
+    compounding_ratio: rollout error / teacher-forced error; error_growth: mean of e_k - e_{k-1};
+  - state_rmse_norm_mean_predictor: the error of always predicting the training mean, the level of a useless rollout;
+  - straightening: mean cosine between consecutive steps of the predicted latent trajectory;
+  - noise_robustness: median normalized error over --noise-horizon-s seconds when the measured past is noisy, per noise
+    level (white; other kinds with --noise-kinds, see wingjepa/data/noise.py).
+Every model gets the same rollouts and the same noise.
 
-Writes <model_dir>/eval_skyjepa_<set><tag>.json (--tag, empty by default). Usage:
-  python scripts/eval_skyjepa.py --data-dir data/data_advanced --models runs/a0_adv_s0 runs/jepa_adv_s0 \
-      [--noise-kinds gauss bias colored dropout --noise-rho 0.95]
+Options:
+  --std-from RUN          common unit (training std of that run) for models trained on different data sets
+  --realistic-noise 1     adds noise_realistic: errors with 0, 1, 2 and 4 times the noise of wingjepa/data/sensors.py
+  --obs realistic         every rollout starts from noisy sensors, alpha and beta unmeasured
+  --z-ablation MODE       physics heads only: the latent read by the head is zeroed or shuffled across rollouts
+  --hold-out DIR          evaluates the persistence baseline (state held constant) instead of the models
+
+Input:  a data set (scripts/generate_flights.py) and run directories (config.json, model.pt).
+Output: <run>/eval_skyjepa_<set><tag>.json, and one line per model on the terminal.
+
+  python scripts/eval_skyjepa.py --data-dir data/data_advanced --models runs/mlp_advh_s0 runs/jepapi_advh_s0
 """
 import argparse
 import json
@@ -54,17 +37,18 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wingjepa.data.noise import KINDS, corrupt, draw  # noqa: E402
 from wingjepa.data.sensors import OBS_KINDS, REAL_BIAS, REAL_STD, draw_np, observe_np  # noqa: E402
-from wingjepa.data.windows import N_STATE, STATE, aircraft_params, env_features, features, load_set, split_mask  # noqa: E402
-from wingjepa.eval.io import DT, load_model, predict, starts  # noqa: E402
+from wingjepa.data.windows import (N_STATE, STATE, aircraft_params, env_features, features, load_set,  # noqa: E402
+                                   split_mask)
+from wingjepa.eval.io import DT, EXTREME, IN_RANGE, load_model, predict, starts  # noqa: E402
 
 DEG = 180 / np.pi
-SIGMAS = [0.0, 0.05, 0.1, 0.2, 0.5]
+SIGMAS = [0.0, 0.05, 0.1, 0.2, 0.5]               # default noise levels, in std of each state
 REAL_MULTS = [0.0, 1.0, 2.0, 4.0]                 # multiples of the nominal realistic sensor noise
-REPORT_S = [1.0, 1.5, 3.0, 5.0]                   # horizons of the realistic-noise report
+REPORT_S = [1.0, 1.5, 3.0, 5.0]                   # s, times of the errors in noise_realistic
 
 
 def ablate_latent(model, how):
-    """Physics-head model whose head reads a zeroed or shuffled latent (instance override of model.latents)."""
+    """Makes the head of a physics-head model read a zeroed or shuffled latent (override of model.latents)."""
     orig = model.latents
 
     def latents(seq, H, hold_wind=True, ac=None):
@@ -122,7 +106,14 @@ def norm_err(pred, true, std):
     return np.sqrt(np.mean(((pred - true) / std) ** 2, -1))
 
 
+def true_track(raw, f, s0, L):
+    """True north, east and altitude from the last measured step to the end, (N, L+1, 3)."""
+    idx = s0[:, None] + np.arange(L + 1)
+    return np.stack([raw["north"][f[:, None], idx], raw["east"][f[:, None], idx], raw["h"][f[:, None], idx]], -1)
+
+
 def rms(e):
+    """RMS over the rollouts, per step."""
     return np.sqrt(np.mean(e ** 2, 0))
 
 
@@ -142,33 +133,32 @@ def straightening(model, norm, seq, H, ac, batch=512):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", required=True)
-    ap.add_argument("--models", nargs="+", required=True)
-    ap.add_argument("--set", default="test_long")
-    ap.add_argument("--horizon-s", type=float, default=5.0, help="rollout length of the curves")
-    ap.add_argument("--stride-s", type=float, default=5.0)
-    ap.add_argument("--noise-horizon-s", type=float, default=1.0)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-dir", required=True, help="data set directory (scripts/generate_flights.py)")
+    ap.add_argument("--models", nargs="+", required=True, help="run directories (config.json, model.pt)")
+    ap.add_argument("--set", default="test_long", help="set of flights")
+    ap.add_argument("--horizon-s", type=float, default=5.0, help="rollout length (s)")
+    ap.add_argument("--stride-s", type=float, default=5.0, help="time between the starts of two rollouts (s)")
+    ap.add_argument("--noise-horizon-s", type=float, default=1.0, help="length of the noise test (s)")
     ap.add_argument("--noise-kinds", nargs="+", default=["gauss"], choices=KINDS,
-                    help="noise kinds of the robustness test (gauss is always run)")
+                    help="kinds of the noise test (gauss is always run)")
     ap.add_argument("--noise-rho", type=float, default=0.95, help="AR(1) coefficient per step of the colored noise")
     ap.add_argument("--noise-levels", type=float, nargs="+", default=SIGMAS,
-                    help="levels of the robustness test (default 0 0.05 0.1 0.2 0.5; dropout: probabilities <= 1)")
-    ap.add_argument("--max-rollouts", type=int, default=2000)
-    ap.add_argument("--tag", default="", help="suffix of the output file, e.g. _on_advanced to evaluate a model on "
-                    "another dataset without overwriting its own eval_skyjepa_<set>.json")
+                    help="levels of the noise test (default 0 0.05 0.1 0.2 0.5; dropout: probabilities <= 1)")
+    ap.add_argument("--max-rollouts", type=int, default=2000, help="per aircraft group")
+    ap.add_argument("--tag", default="", help="suffix of the output file, for instance _h20")
     ap.add_argument("--std-from", default=None, help="run whose training std is the common unit of every model")
-    ap.add_argument("--realistic-noise", type=int, default=0, help="1: realistic sensor-noise test (noise_realistic)")
+    ap.add_argument("--realistic-noise", type=int, default=0, help="1: adds the realistic sensor-noise test")
     ap.add_argument("--obs", choices=OBS_KINDS, default="none", help="realistic: partially observed rollouts")
     ap.add_argument("--z-ablation", choices=["none", "zero", "shuffle"], default="none",
                     help="physics-head models: latent read by the head zeroed or shuffled across rollouts")
     ap.add_argument("--hold-out", default=None, help="evaluate the persistence baseline instead, written to this dir")
-    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
+    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")), help="CPU threads")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     rng = np.random.default_rng(0)
     kinds = [k for k in KINDS if k != "gauss" and k in a.noise_kinds]
-    rng_kind = {k: np.random.default_rng(1 + KINDS.index(k)) for k in kinds}     # apart from rng: gauss unchanged
+    rng_kind = {k: np.random.default_rng(1 + KINDS.index(k)) for k in kinds}
     settings = dict(levels="std of each state; dropout: probability of a lost measurement",
                     kinds=["gauss"] + kinds, **({"rho": a.noise_rho} if "colored" in kinds else {}))
     custom_levels = list(a.noise_levels) != SIGMAS
@@ -177,17 +167,17 @@ def main():
 
     data, ch, meta = load_set(a.data_dir, a.set)
     X, alive, _ = features(data, ch)
-    storm = "storm_act" in ch             # storm data set: radar appended (read by the --env radar models only)
+    storm = "storm_act" in ch             # storm data set: radar appended, read by the --env radar models only
     if storm:
         X = np.concatenate([X, env_features(data, ch)], -1)
     P = aircraft_params(meta)
-    raw = {k: data[:, :, ch.index(k)].astype(np.float64)
-           for k in ("psi", "north", "east", "h", "wind_n_est", "wind_e_est") + (("storm_d", "storm_act") if storm else ())}
+    names = ["psi", "north", "east", "h", "wind_n_est", "wind_e_est"] + (["storm_d", "storm_act"] if storm else [])
+    raw = {k: data[:, :, ch.index(k)].astype(np.float64) for k in names}
     if (meta["split"] == "train").any():
         groups = {"vols_de_test": split_mask(meta, "test")}
     else:
         test = meta["is_test_aircraft"].astype(bool)
-        groups = {"avions_entrainement": ~test, "avions_de_test": test}
+        groups = {IN_RANGE: ~test, EXTREME: test}
     L, Ln = int(a.horizon_s / DT), int(a.noise_horizon_s / DT)
     models = [(d, *load_model(d)) for d in a.models]
     if a.hold_out:                        # persistence baseline with the window length and units of the first run
@@ -216,7 +206,7 @@ def main():
         true = seq[:, Hm:, :N_STATE].astype(np.float64)
         pos_true = np.stack([raw["north"][f[:, None], idx], raw["east"][f[:, None], idx],
                              raw["h"][f[:, None], idx]], -1)
-        vel_true = np.gradient(_ned(raw, f, s0, L), DT, axis=1)[:, 1:]          # ground velocity, (N, L, 3)
+        vel_true = np.gradient(true_track(raw, f, s0, L), DT, axis=1)[:, 1:]          # ground velocity, (N, L, 3)
         psi_true = raw["psi"][f[:, None], idx]
         psi0 = raw["psi"][f, s0]
         pos0 = np.stack([raw["north"][f, s0], raw["east"][f, s0], raw["h"][f, s0]], -1)
@@ -224,7 +214,7 @@ def main():
         past = seq[:, :Hm, :N_STATE]                                       # measured past, longest history
         reals = {"gauss": rng.standard_normal(past.shape).astype(np.float32)}
         reals.update({k: draw(k, rng_kind[k], past.shape, a.noise_rho) for k in kinds})
-        # sensor-error realizations, own generators: the default draws above are unchanged
+        # realistic sensor errors, one draw shared by every model
         real_obs = draw_np(np.random.default_rng(11), past.shape) if a.obs != "none" else None
         real_rn = draw_np(np.random.default_rng(12), past.shape) if a.realistic_noise else None
         print(f"\n== {gname}: {len(st)} rollouts of {a.horizon_s:g} s")
@@ -306,7 +296,7 @@ def main():
                 res["noise_realistic"] = dict(levels=rr, std=REAL_STD.tolist(), bias=REAL_BIAS.tolist())
             if a.obs != "none" or std_common is not None or a.z_ablation != "none":
                 res["settings"] = dict(obs=a.obs, std_from=a.std_from, z_ablation=a.z_ablation)
-            if kinds or custom_levels:                                  # default run: same keys as before
+            if kinds or custom_levels:
                 res.update(noise_settings=settings, **{f"noise_robustness_{k}": robust[k] for k in kinds})
             k1, kL = int(1 / DT) - 1, L - 1
             print(f"   {Path(d).name:34s} pos {res['position_rmse_m'][k1]:6.2f} / {res['position_rmse_m'][kL]:6.1f} m"
@@ -321,12 +311,6 @@ def main():
             prev = json.load(open(out)) if out.exists() else {}
             prev[gname] = res
             json.dump(prev, open(out, "w"), indent=1)
-
-
-def _ned(raw, f, s0, L):
-    """True north, east, altitude from the last measured step to the end, (N, L+1, 3)."""
-    idx = s0[:, None] + np.arange(L + 1)
-    return np.stack([raw["north"][f[:, None], idx], raw["east"][f[:, None], idx], raw["h"][f[:, None], idx]], -1)
 
 
 if __name__ == "__main__":

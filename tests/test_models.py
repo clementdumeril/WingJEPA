@@ -1,27 +1,19 @@
-"""Unit tests for the world models. Run from the repository root: python -m pytest -q"""
-import json
-import sys
-from pathlib import Path
-
+"""World models: equations of motion of the physics head, causality, sizes, SIGReg."""
 import numpy as np
 import pytest
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from wingjepa.data.windows import N_STATE, Normalizer  # noqa: E402
-from wingjepa.models.jepa import TCNEncoder, model_from_config  # noqa: E402
-from wingjepa.models.physics import PhysicsHead  # noqa: E402
-from wingjepa.sim.advanced_plane import AdvancedPlane  # noqa: E402
-from wingjepa.sim.common import DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, V, W, load_config  # noqa: E402
+from wingjepa.data.windows import N_STATE, Normalizer
+from wingjepa.models.jepa import TCNEncoder, model_from_config, sigreg
+from wingjepa.models.physics import PhysicsHead
+from wingjepa.sim.advanced_plane import AdvancedPlane
+from wingjepa.sim.common import DE, DR, OM, PHI, PSI, TH, H, P, Q, R, U, V, W, load_config
 
 
-def test_physics_head_matches_simulator():
-    """With the null prior of the SkyJEPA suite and the simulator's forces and moments of the advanced_plane passed
-    as the correction, the physics head must reproduce the simulator's equations of motion (same mass, inertia,
-    gravity and air density). The Ultra Stick version, with a linear aerodynamic prior: archive/ultrastick/tests."""
-    p = load_config(ROOT / "configs/advanced_plane.yaml")
-    prior = json.load(open(ROOT / "configs/priors/advanced_plane_nul.json"))
+def test_physics_head_matches_simulator(prior):
+    """With the simulator's forces and moments passed as the learned coefficients, the physics head must reproduce the
+    simulator's equations of motion (same mass, inertia, gravity and air density)."""
+    p = load_config("configs/advanced_plane.yaml")
     n = 6
     rng = np.random.default_rng(0)
     Y = np.zeros((n, 16))
@@ -54,10 +46,8 @@ def test_physics_head_matches_simulator():
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-8)
 
 
-def test_state_conversion_round_trip():
-    head = PhysicsHead(dict(coef={k: [0.0] * m for k, m in zip(["CD", "CY", "CL", "Cl", "Cm", "Cn", "T"],
-                                                               [7, 5, 5, 5, 5, 5, 6])},
-                            rho=1.2, S=0.77, b=1.9, c=0.43, g=9.81), np.zeros(16), np.ones(16))
+def test_state_conversion_round_trip(prior):
+    head = PhysicsHead(prior, np.zeros(16), np.ones(16))
     s = torch.tensor([[19.0, 0.05, -0.02, 0.1, -0.05, 0.02, 0.3, 0.08, 0.0]])
     x = head.from_features(s)
     back = head.to_features(x, torch.zeros(1))
@@ -77,13 +67,12 @@ def test_tcn_receptive_field_and_causality():
     assert not torch.allclose(enc(near), z)
 
 
-def test_v1_run_config_still_loads():
-    norm = Normalizer(np.zeros(16), np.ones(16)).to_dict()
-    m = model_from_config(dict(z_dim=32, norm=norm, H=10, seed=0))
-    assert m.n_ctx == 0 and m.head == "mlp" and m.encoder.receptive_field == 15
-    seq = torch.randn(4, 30, 16)
-    pred, extra = m.predict_states(seq, 10)
-    assert pred.shape == (4, 20, N_STATE) and extra is None
+def test_sigreg_tells_a_gaussian_batch_from_a_collapsed_one():
+    torch.manual_seed(0)
+    z = torch.randn(2048, 24)
+    assert sigreg(z) < 0.1 * sigreg(0.1 * z)                          # latents that shrink are penalized
+    line = torch.randn(2048, 1) * torch.ones(1, 24)                   # so are latents that all share one direction
+    assert sigreg(z) < 0.1 * sigreg(line)
 
 
 def test_action_encoder_feeds_the_predictor():
@@ -120,7 +109,6 @@ def test_mlp_direct_shapes_causality_and_size():
                                aircraft_input=0, seed=0))
     H, T, h1, h2 = 11, 20, 50, 50
     n = m.n_params()["mlp"]
-    print(f"mlp_direct parameters: {n}")
     assert not m.latent and n == (13 * H + 7 + 1) * h1 + (h1 + 1) * h2 + N_STATE * (h2 + 1) == 10559
     seq = torch.randn(2, H + T, 16)
     pred, extra = m.predict_states(seq, H)
@@ -146,16 +134,11 @@ def test_mlp_direct_shapes_causality_and_size():
     assert not torch.allclose(wind[:, 1], pred[:, 1])
 
 
-@pytest.mark.parametrize("option", [dict(action_history=2), dict(context_dim=8),
-                                    dict(head="physics", correction="porth"), dict(head="physics", oracle_params=1)])
-def test_runs_with_removed_options_are_refused(option):
-    """A run of an earlier study whose architecture is no longer in the code fails with a message naming the tag,
-    instead of loading wrong weights; the same keys at their "off" value (written by every run) load."""
+@pytest.mark.parametrize("option", [dict(context_dim=8), dict(head="physics", correction="porth")])
+def test_run_of_the_earlier_study_is_refused(prior, option):
+    """An architecture that is no longer in the code fails with a message instead of loading wrong weights."""
     norm = Normalizer(np.zeros(16), np.ones(16)).to_dict()
-    prior = dict(coef={k: [0.0] * m for k, m in zip(["CD", "CY", "CL", "Cl", "Cm", "Cn", "T"], [7, 5, 5, 5, 5, 5, 6])},
-                 rho=1.2, S=0.77, b=1.9, c=0.43, g=9.81)
-    cfg = dict(z_dim=24, norm=norm, H=11, channels="8,8,16", dilations="1,2,4", seed=0, prior=prior,
-               action_history=0, context_dim=0, correction="free", oracle_params=0, target_window=0, ema=0.0)
-    model_from_config(dict(cfg, head="physics" if option.get("head") == "physics" else "mlp"))
-    with pytest.raises(ValueError, match="ultrastick-final"):
+    cfg = dict(z_dim=24, norm=norm, H=11, channels="8,8,16", dilations="1,2,4", prior=prior, context_dim=0)
+    model_from_config(cfg)
+    with pytest.raises(ValueError, match="removed from this version"):
         model_from_config(dict(cfg, **option))

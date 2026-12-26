@@ -1,43 +1,30 @@
-"""Closed-loop test: the world models fly the aircraft (MPPI), compared with the TECS autopilot.
+"""Closed-loop test: MPPI with each world model flies a batch of simulated aircraft, next to the TECS autopilot.
 
-Same batch of aircraft, wind, references and sensor noise for every controller (fixed seeds). Each flight:
-trim, 10 s of settling under TECS, then `--duration` s where the controller tracks piecewise-constant references
-of altitude, airspeed and bank angle (a new target every 10 s). Half of the aircraft from the training ranges,
-half "extreme" (outside them, as in the test sets). No envelope protection: a flight that leaves the simulator
-limits is lost (frozen).
---refs hold: constant altitude, airspeed and wings level instead of the steps, for the same aircraft, wind and storm
-cells: the altitude error then measures how the controller handles the cells, not how fast it follows a 25 m step.
+Every controller gets the same aircraft, wind, references and sensor noise (fixed seeds): --n-train aircraft with
+parameters from the training ranges and --n-test aircraft outside them. A flight is trimmed, settles 10 s under TECS,
+then tracks for --duration s an altitude, an airspeed and a bank angle that change every 10 s (--refs hold: constant
+altitude and airspeed, wings level). There is no envelope protection: a flight that leaves the envelope is lost.
 
-MPPI (model-predictive path integral control), every 50 ms:
-  - N candidate command sequences over `--horizon` steps = nominal sequence + smoothed Gaussian noise;
-  - the world model predicts the states of each one from the measured past (0.55 s, noisy if --noise > 0);
-  - cost: altitude (integrated predicted climb rate), climb rate towards a target, airspeed, bank, sideslip,
-    envelope penalties (angle of attack, speed, attitude) and command rate;
-  - new nominal = softmax-weighted mean of the candidates; its first command is applied, the rest shifted.
-The physics head receives the true mass and inertia of the aircraft, as in training and evaluation.
+MPPI (model predictive path integral control), every 50 ms:
+  - N candidate command sequences over --horizon steps = nominal sequence + smoothed Gaussian noise;
+  - the model predicts the states of each one from the measured past;
+  - cost: altitude, climb rate, airspeed, bank, sideslip, envelope penalties, command rate;
+  - the new nominal is the softmax-weighted mean of the candidates; its first command is applied.
+The physics head receives the true mass and inertias of the aircraft, as in training.
 
-Sensor noise --noise s: noise of level s on the 9 measured states, for every controller (TECS included), same
-realization for all (fixed seed); altitude itself is measured without noise. --noise-kind (wingjepa/data/noise.py):
-  gauss   (default): i.i.d. Gaussian of s * std (training statistics), as in training with --input-noise;
-  bias   : constant offset of std s * std per flight and state, over the whole flight (warm-up included);
-  colored: AR(1) per state, marginal std s * std, coefficient --noise-rho per 50 ms step;
-  dropout: s = probability that a measurement is lost (per step and state), the last received value is held;
-  realistic: the sensor suite of wingjepa/data/sensors.py (pitot 0.5 m/s, gyros 1 deg/s, attitude, alpha, beta
-           1 deg, climb rate 0.3 m/s, plus a constant offset per flight of half these stds), s = multiple of it.
-The settings are written in args.sensor_noise of the output.
---noise-std-from RUN: the noise levels are in units of that run's training std (default: the first controller's),
-so that runs trained on different datasets are flown under the same physical noise.
---params-from FILE: MPPI settings (lam, sigma, smooth, w_du) read from a JSON file written by scripts/pick_mppi.py,
-overriding the command line (tune once, then freeze them for every model).
+Sensor noise: --noise is the level s, --noise-kind the model (wingjepa/data/noise.py), the altitude has no noise:
+  gauss      white, s * std of each state (training statistics of the first controller, or of --noise-std-from)
+  bias       constant offset of standard deviation s * std per flight and state
+  colored    AR(1), standard deviation s * std, coefficient --noise-rho per step
+  dropout    s = probability that a measurement is lost; the last received value is held
+  realistic  s times the sensor noise of wingjepa/data/sensors.py
 
-Usage (cluster, GPU):
-  python scripts/closed_loop.py --config configs/data_advanced.yaml --controllers tecs runs/c_direct_adv_s0 \
-      runs/c_jepa_adv_s0 runs/a0_adv_s0 --out runs/closed_loop/adv_noise0.json [--noise 0.2] \
-      [--turbulence moderate --gust 3] [--noise-kind colored --noise-rho 0.95]
-Writes <out>.json (metrics per controller and aircraft group) and <out>_traces.npz (time series). A group with no
-aircraft (--n-train 0: extreme aircraft only) is left out. alive_start: fraction of the group still flying when the
-controller takes over (the warm-up under TECS sees the same sensor noise and wind; at high levels it loses aircraft
-for every controller alike).
+Input:  a data config (aircraft, wind, limits) and run directories (config.json, model.pt).
+Output: <out>.json, metrics per controller and aircraft group (alive_start: fraction still flying when the controller
+        takes over), and <out>_traces.npz, the time series.
+
+  python scripts/closed_loop.py --controllers tecs runs/mlp_advh_s0 runs/jepapi_advh_s0 --n-train 100 --n-test 100 \\
+      --samples 512 --horizon 20 --out runs/closed_loop/clean.json
 """
 import argparse
 import json
@@ -54,19 +41,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_flights import make_aircraft  # noqa: E402
 from wingjepa.data.noise import STEP_KINDS, SensorNoise  # noqa: E402
 from wingjepa.data.windows import N_CTRL, N_FEAT, N_STATE  # noqa: E402
-from wingjepa.eval.io import load_model  # noqa: E402
+from wingjepa.eval.io import DT, EXTREME, IN_RANGE, load_model  # noqa: E402
 from wingjepa.sim import common as sc  # noqa: E402
 from wingjepa.sim.pilot import TECS, lateral  # noqa: E402
 from wingjepa.sim.storm import Storm, radar_names  # noqa: E402
 from wingjepa.sim.wind import Wind  # noqa: E402
 
-DT = 0.05
 LEVELS = ("none", "light", "moderate", "severe")
 
 
-def references(rng, n, K, h0, V0, seg_s=10.0, V_range=(17, 25)):
-    """Piecewise-constant targets (n, K): altitude steps of +-25 m, airspeed in V_range (default 17-25 m/s, the
-    Ultra Stick; data config closed_loop.V_range otherwise), bank 0 / +-20 / +-30 deg."""
+def references(rng, n, K, h0, V0, V_range, seg_s=10.0):
+    """Piecewise-constant targets (n, K): altitude steps of +-25 m, airspeed in V_range, bank 0, +-20 or +-30 deg."""
     nseg = int(np.ceil(K * DT / seg_s))
     dh = rng.uniform(-25, 25, (n, nseg))
     dh[:, 0] = 0
@@ -90,18 +75,17 @@ class Flights:
         rng = np.random.default_rng(seed)
         n = n_train + n_test
         self.n, self.is_test = n, np.r_[np.zeros(n_train, bool), np.ones(n_test, bool)]
-        self.ac, ov = make_aircraft(rng, n, p, cfg["aircraft"].get("ranges"), self.is_test)   # AdvancedPlane or UltraStick
-        # same columns as windows.aircraft_params(meta): mass and inertias
+        self.ac, ov = make_aircraft(rng, n, p, cfg["aircraft"].get("ranges"), self.is_test)
+        # mass and inertias, in the order of windows.aircraft_params
         self.params = np.stack([ov["mass"], ov["Ixx"], ov["Iyy"], ov["Izz"], ov["Ixz"]], 1).astype(np.float32)
-        # flight envelope of the test (optional closed_loop section of the data config; defaults: Ultra Stick)
-        V_range = tuple(cfg.get("closed_loop", {}).get("V_range", (17, 25)))
+        V_range = cfg["closed_loop"]["V_range"]
         self.h0, self.V0 = rng.uniform(150, 300, n), rng.uniform(*V_range, n)
         psi0 = rng.uniform(-np.pi, np.pi, n)
         self.Y, self.cmd0, self.thr0, ok = self.ac.trim(self.V0, h=self.h0, psi=psi0)
         self.warm = int(round(sim["warmup_s"] / DT))
         self.K = int(round(duration / DT))
-        self.h_ref, self.V_ref, self.phi_ref = references(rng, n, self.K, self.h0, self.V0, V_range=V_range)
-        if refs == "hold":                  # drawn above all the same: aircraft, wind and cells do not change
+        self.h_ref, self.V_ref, self.phi_ref = references(rng, n, self.K, self.h0, self.V0, V_range)
+        if refs == "hold":                  # the steps are drawn all the same: the aircraft and the wind do not change
             self.h_ref = np.repeat(self.h0[:, None], self.K, 1)
             self.V_ref = np.repeat(self.V0[:, None], self.K, 1)
             self.phi_ref = np.zeros((n, self.K))
@@ -117,8 +101,7 @@ class Flights:
         self.t = 0.0
         self.h_prev = self.Y[:, sc.H].copy()
         self.thr = self.thr0.copy()
-        # storm cells (config with a storm section; storm_prob overrides its fraction of flights): own generator,
-        # placed ahead of where each aircraft ends the warm-up (straight trimmed flight under TECS)
+        # storm cells, placed ahead of where each aircraft ends the warm-up; storm_prob overrides the config's fraction
         self.storm = None
         if cfg.get("storm") and storm_prob != 0:
             st = dict(cfg["storm"], **({} if storm_prob is None else {"prob": float(storm_prob)}))
@@ -143,8 +126,9 @@ class Flights:
             z = np.zeros(self.n)
             return np.zeros((self.n, 0), np.float32), z, z
         Y, st = self.Y, self.storm
-        return (st.radar(Y[:, sc.XN], Y[:, sc.YE], Y[:, sc.PSI], self.t),
-                st.wind(Y[:, sc.XN], Y[:, sc.YE], Y[:, sc.H], self.t)[:, 2], st.activity(Y[:, sc.XN], Y[:, sc.YE], self.t))
+        north, east = Y[:, sc.XN], Y[:, sc.YE]
+        return (st.radar(north, east, Y[:, sc.PSI], self.t), st.wind(north, east, Y[:, sc.H], self.t)[:, 2],
+                st.activity(north, east, self.t))
 
     def measure(self):
         """True and measured (noisy) state features (n, 9), wind features (n, 3), altitude (n,)."""
@@ -169,7 +153,9 @@ class Flights:
         self.h_prev = self.Y[:, sc.H].copy()
         self.thr = thr
         for _ in range(self.sub):
-            extra = None if self.storm is None else self.storm.turbulence_w20(self.Y[:, sc.XN], self.Y[:, sc.YE], self.t)
+            extra = None
+            if self.storm is not None:
+                extra = self.storm.turbulence_w20(self.Y[:, sc.XN], self.Y[:, sc.YE], self.t)
             self.turb = self.wind.step_turbulence(
                 self.ac.forces(self.Y, thr, self.gust_body(self.Y, self.t)[0])["Va"], self.Y[:, sc.H], self.dt_sim,
                 extra)
@@ -216,7 +202,7 @@ class TecsController:
 
 
 class MPPIController:
-    """MPPI with a world model (directory of a run). Batch: n aircraft x N candidates."""
+    """MPPI with the world model of a run directory. Batch: n aircraft x N candidates."""
 
     def __init__(self, run_dir, fl, a, dev):
         self.model, cfg, norm = load_model(run_dir)
@@ -225,7 +211,7 @@ class MPPIController:
         if a.compile and dev.type == "cuda" and cfg.get("head") == "physics":
             try:
                 self.model.decoder.compile_step()
-            except Exception as e:                       # noqa: BLE001
+            except Exception as e:                       # no compiler: slower, same result
                 print(f"compile_step failed ({e}), running uncompiled", flush=True)
         self.mean = torch.tensor(norm.mean, device=dev)
         self.std = torch.tensor(norm.std, device=dev)
@@ -237,14 +223,15 @@ class MPPIController:
         self.hi = torch.tensor(list(fl.p["act_max"]) + [1.0], device=dev, dtype=torch.float32)
         self.sigma = torch.tensor(a.sigma, device=dev, dtype=torch.float32)
         self.rho, self.lam, self.w_du = a.smooth, a.lam, a.w_du
-        cl = fl.cfg.get("closed_loop", {})                # envelope penalties (defaults: Ultra Stick)
-        self.alpha_max, self.V_min = float(cl.get("alpha_max", 0.19)), float(cl.get("V_min", 14.0))
+        cl = fl.cfg["closed_loop"]                        # envelope penalties of the cost
+        self.alpha_max, self.V_min = float(cl["alpha_max"]), float(cl["V_min"])
         self.ac = torch.from_numpy(fl.params).to(dev).repeat_interleave(self.N, 0)
         self.gen = torch.Generator(device=dev).manual_seed(a.seed + 3)
         u0 = np.c_[fl.cmd0, fl.thr0].astype(np.float32)
         self.U = torch.from_numpy(u0).to(dev)[:, None].repeat(1, self.T, 1)        # nominal (n, T, 4)
 
     def noise(self):
+        """Exploration noise (n, N, T, 4), smoothed over the horizon."""
         n, N, T = self.n, self.N, self.T
         e = torch.randn(n, N, T, N_CTRL, device=self.dev, generator=self.gen)
         out = [e[:, :, 0]]
@@ -283,7 +270,10 @@ class MPPIController:
         seqn = seq.reshape(n * N, H + T, -1)
         S = self.model.predict_states(seqn, H, True, ac)[0] * self.std[:N_STATE] + self.mean[:N_STATE]
         Va, al, be, p, q, r, ph, th, hd = S.reshape(n, N, T, N_STATE).unbind(-1)
-        tt = lambda x: torch.as_tensor(np.asarray(x, np.float32), device=dev)[:, None, None]
+
+        def tt(x):
+            return torch.as_tensor(np.asarray(x, np.float32), device=dev)[:, None, None]
+
         hp = tt(h) + torch.cumsum(hd, -1) * DT
         href, vref, pref = tt(h_ref), tt(V_ref), tt(phi_ref)
         hd_ref = torch.clamp(0.25 * (href - hp), -2.5, 2.5)
@@ -299,6 +289,7 @@ class MPPIController:
 
 
 def run(name, a, cfg, std_state, H_hist, dev):
+    """Fly the batch with one controller ("tecs" or a run directory) -> Flights, traces {name: (n, K)}, alive (n, K)."""
     fl = Flights(cfg, a.n_train, a.n_test, a.seed, a.duration, a.turbulence, a.gust, a.noise, std_state,
                  a.noise_kind, a.noise_rho, a.storm_prob, a.refs)
     warm_ctrl = TecsController(fl, cfg)
@@ -351,11 +342,13 @@ def run(name, a, cfg, std_state, H_hist, dev):
 
 
 def metrics(fl, tr, alive_t):
+    """Survival and tracking errors of each aircraft group; the errors only count the time in flight."""
     out = {}
-    for g, m in (("avions_entrainement", ~fl.is_test), ("avions_de_test", fl.is_test)):
+    for g, m in ((IN_RANGE, ~fl.is_test), (EXTREME, fl.is_test)):
         if not m.any():                                  # --n-train 0 or --n-test 0: group left out
             continue
         al = alive_t[m]
+
         def rms(x, y, scale=1.0):
             e = np.where(al, (tr[x][m] - tr[y][m]) * scale, np.nan)
             return float(np.nanmean(np.sqrt(np.nanmean(e ** 2, 1))))
@@ -377,15 +370,15 @@ def metrics(fl, tr, alive_t):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--controllers", nargs="+", required=True, help="'tecs' and/or run directories")
-    ap.add_argument("--config", default="configs/data_advanced.yaml")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--config", default="configs/data_advanced.yaml", help="data config (aircraft, wind, limits)")
+    ap.add_argument("--out", required=True, help="JSON file to write; the traces go next to it")
     ap.add_argument("--n-train", type=int, default=20, help="aircraft from the training ranges")
     ap.add_argument("--n-test", type=int, default=20, help="extreme aircraft")
-    ap.add_argument("--duration", type=float, default=60.0)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--turbulence", default="none", choices=LEVELS)
+    ap.add_argument("--duration", type=float, default=60.0, help="s, after the 10 s of settling")
+    ap.add_argument("--seed", type=int, default=0, help="seed of the aircraft, wind, references and noise")
+    ap.add_argument("--turbulence", default="none", choices=LEVELS, help="Dryden turbulence level")
     ap.add_argument("--gust", type=float, default=0.0, help="max gust amplitude per axis (m/s)")
     ap.add_argument("--noise", type=float, default=0.0,
                     help="sensor noise level, in std of each state (dropout: probability of a lost measurement)")
@@ -395,9 +388,9 @@ def main():
     ap.add_argument("--storm-prob", type=float, default=None,
                     help="config with a storm section: fraction of flights with cells (default: the config's; 0: none)")
     ap.add_argument("--refs", default="steps", choices=("steps", "hold"),
-                    help="targets: new altitude, airspeed and bank every 10 s (steps), or constant and wings level (hold)")
+                    help="targets: new altitude, airspeed and bank every 10 s (steps), or constant (hold)")
     ap.add_argument("--horizon", type=int, default=30, help="MPPI horizon (steps of 50 ms)")
-    ap.add_argument("--samples", type=int, default=256)
+    ap.add_argument("--samples", type=int, default=256, help="MPPI candidates per aircraft")
     ap.add_argument("--chunk", type=int, default=0,
                     help="aircraft per forward pass of the world model, to save GPU memory (0: all together)")
     ap.add_argument("--sigma", type=float, nargs=4, default=[0.04, 0.04, 0.03, 0.08],
@@ -407,8 +400,8 @@ def main():
     ap.add_argument("--w-du", type=float, default=0.05, help="weight of the command-rate cost")
     ap.add_argument("--noise-std-from", default=None, help="run whose training std sets the noise unit")
     ap.add_argument("--params-from", default=None, help="JSON of MPPI settings (scripts/pick_mppi.py)")
-    ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--compile", type=int, default=1, help="1: compile the physics-head step on a GPU")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cpu or cuda")
     a = ap.parse_args()
     if a.params_from:
         for k, v in json.load(open(a.params_from)).items():

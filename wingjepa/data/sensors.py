@@ -1,15 +1,12 @@
-"""Realistic sensor suite of a small fixed-wing aircraft, for the partially observed tests (train_a.py --obs realistic,
-eval_skyjepa.py --obs realistic) and the realistic-noise robustness test (eval_skyjepa.py --realistic-noise 1).
+"""Sensor noise of a small fixed-wing aircraft: the "realistic" option of the training, evaluation and flight scripts.
 
-What a small autopilot measures, per 50 ms step, for the 9 state quantities (Va, alpha, beta, p, q, r, phi, theta,
-vertical speed):
-  - alpha and beta are NOT measured (no vanes on most small aircraft): their slot holds the training mean
-    (0 in normalized units), so the model has to infer them;
-  - the others carry white noise of REAL_STD plus a constant offset per window of REAL_BIAS (both physical units):
-    pitot airspeed 0.5 m/s, gyro rates 1 deg/s, attitude estimate 1 deg, barometric vertical speed 0.3 m/s;
-    offsets of half these values (calibration, estimator bias).
-Only the past (the measured context) is observed this way: the training targets and the evaluation truth stay the
-clean simulator states.
+White noise of standard deviation REAL_STD plus a constant offset per window (or per flight) of standard deviation
+REAL_BIAS, in physical units: airspeed 0.5 m/s, alpha and beta 1 deg, body rates 1 deg/s, attitude 1 deg, vertical speed
+0.3 m/s; offsets of half these values.
+
+With mask=True (--obs realistic), alpha and beta are not measured at all (most small aircraft have no vanes): their slot
+holds the training mean, 0 in normalized units, and the model has to infer them. Only the measured past is observed this
+way: the training targets and the evaluation truth stay the clean simulator states.
 """
 import numpy as np
 import torch

@@ -1,0 +1,19 @@
+WingJEPA
+Copyright 2026 Clément Dumeril, MIT license (LICENSE)
+
+wingjepa/sim/advanced_plane.py contains equations derived from gz-sim (https://github.com/gazebosim/gz-sim), licensed
+under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt):
+  - src/systems/advanced_lift_drag/AdvancedLiftDrag.cc
+      Copyright (C) 2019 Open Source Robotics Foundation (authors: Karthik Srivatsan, Frederik Markus)
+  - src/systems/multicopter_motor_model/MulticopterMotorModel.cc
+      Copyright 2015 Fadri Furrer, Michael Burri, Mina Kamel, Janosch Nikolic, Markus Achtelik (ASL, ETH Zurich),
+      Copyright 2016 Geoffrey Hunter, Copyright (C) 2019 Open Source Robotics Foundation,
+      Copyright (C) 2022 Benjamin Perseghetti, Rudis Laboratories
+They were first transcribed to C++, then to NumPy; the file states its frames, signs and modelling choices.
+
+assets/mesh/, sitl/models/ and the parameters in configs/advanced_plane.yaml come from PX4-gazebo-models
+(https://github.com/PX4/PX4-gazebo-models), Copyright (c) 2022, PX4 Autopilot for Drones, BSD 3-Clause License
+(assets/mesh/LICENSE, sitl/models/LICENSE).
+
+WingJEPA is not affiliated with, nor endorsed by, the PX4 project, the Dronecode Foundation, Open Robotics or the
+Gazebo project.

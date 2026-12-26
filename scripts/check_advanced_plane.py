@@ -1,8 +1,12 @@
-"""Plausibility checks of the advanced_plane port (wingjepa/sim/advanced_plane.py): trim table, linear modes at
-15 m/s, static margin, 30 s open-loop response to an elevator doublet then a rudder doublet, and trim / stability of
-aircraft at the corners of the extreme randomization box.
+"""Plausibility checks of the simulator (wingjepa/sim/advanced_plane.py) without autopilot.
 
-Usage: python scripts/check_advanced_plane.py --out <directory for the PNG and summary.txt>
+Trim table from 8 to 30 m/s, stall speed, linear modes and static margin at 15 m/s, 30 s open-loop response to an
+elevator doublet then a rudder doublet, trim and stability at random corners of the extreme parameter ranges.
+
+Input:  configs/advanced_plane.yaml.
+Output: <out>/summary.txt and <out>/advanced_plane_doublets.png.
+
+  python scripts/check_advanced_plane.py --out runs/check_advanced_plane
 """
 import argparse
 import sys
@@ -11,8 +15,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from wingjepa.sim.advanced_plane import (AERO_GROUPS, DA, DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, V, W, XN,  # noqa: E402
-                                         YE, AdvancedPlane, linear_modes, load_config)
+from wingjepa.sim.advanced_plane import (DA, DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, W,  # noqa: E402
+                                         AdvancedPlane, linear_modes, load_config)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +42,7 @@ def describe(ev):
 
 
 def corner_overrides(p, signs):
-    """Overrides with every factor at its extreme limit r1, signs (n, n_factors) in {-1, +1}."""
+    """Overrides with every factor at its extreme limit, signs (n, n_factors) in {-1, +1}."""
     r = p["randomization"]
     names = ["mass", "Ixx", "Iyy", "Izz", "motor_k", "cg_shift", "servo_tau"] + list(r["aero"])
     lim = [r["mass"][1]] + [r["inertia"][1]] * 3 + [r["motor_k"][1], r["cg_shift"][1], r["servo_tau"][1]] \
@@ -51,15 +55,18 @@ def corner_overrides(p, signs):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--n-corners", type=int, default=1000)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", required=True, help="output directory")
+    ap.add_argument("--n-corners", type=int, default=1000, help="random corners of the extreme parameter ranges")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     p = load_config(ROOT / "configs/advanced_plane.yaml")
     lines = []
-    say = lambda s="": (print(s), lines.append(s))
+
+    def say(s=""):
+        print(s)
+        lines.append(s)
 
     # --- trim table ---------------------------------------------------------------------------------------------
     speeds = np.array([8.0, 10.0, 12.0, 15.0, 18.0, 22.0, 26.0, 30.0])
@@ -124,7 +131,8 @@ def main():
     Fs = ac1.forces(Ys, np.full(N + 1, t1[0]), np.zeros((N + 1, 3)))
     finite = np.isfinite(Ys).all()
     say()
-    say(f"30 s open loop from trim at 15 m/s: elevator doublet +-2 deg (t = 2-4 s), rudder doublet +-3 deg (t = 15-17 s)")
+    say("30 s open loop from trim at 15 m/s: elevator doublet +-2 deg (t = 2-4 s), rudder doublet +-3 deg "
+        "(t = 15-17 s)")
     say(f"  finite: {finite}; Va {Fs['Va'].min():.2f}-{Fs['Va'].max():.2f} m/s; alpha "
         f"{np.degrees(Fs['alpha'].min()):.2f} to {np.degrees(Fs['alpha'].max()):.2f} deg; beta max "
         f"{np.degrees(np.abs(Fs['beta']).max()):.2f} deg; |phi| max {np.degrees(np.abs(Ys[:, PHI]).max()):.2f} deg; "
@@ -166,7 +174,7 @@ def main():
             ax.axvspan(t0, t0 + 2, color="0.85", zorder=0)
     for ax in axs[-1]:
         ax.set_xlabel("t (s)")
-    fig.suptitle("advanced_plane port: open loop from trim at 15 m/s, elevator doublet 2 deg, rudder doublet 3 deg",
+    fig.suptitle("advanced_plane: open loop from trim at 15 m/s, elevator doublet 2 deg, rudder doublet 3 deg",
                  fontsize=11)
     fig.tight_layout()
     fig.savefig(out / "advanced_plane_doublets.png", dpi=130)
@@ -179,7 +187,7 @@ def main():
     signs = rng.choice([-1.0, 1.0], (nc, nf))
     o, names = corner_overrides(p, signs)
     say()
-    say(f"Extreme randomization: {nc} random corners of the box (every factor at +-its limit r1), "
+    say(f"Extreme randomization: {nc} random corners of the box (every factor at +-its limit), "
         f"factors {names}")
     for Vt in (12.0, 15.0, 18.0):
         acc = AdvancedPlane(p, nc, overrides=o)

@@ -1,4 +1,4 @@
-"""Loading a trained run and running its open-loop predictions (scripts/eval_skyjepa.py, scripts/closed_loop.py)."""
+"""Loads a trained run and computes its open-loop predictions (used by the evaluation and flight scripts)."""
 import json
 from pathlib import Path
 
@@ -6,9 +6,10 @@ import numpy as np
 import torch
 
 from wingjepa.data.windows import Normalizer
+from wingjepa.eval import EXTREME, IN_RANGE  # noqa: F401 (used by the scripts next to load_model)
 from wingjepa.models.jepa import model_from_config
 
-DT = 0.05
+DT = 0.05                       # s, step of the models and of the recorded flights
 
 
 def load_model(d):

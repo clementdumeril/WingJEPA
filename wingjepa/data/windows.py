@@ -1,13 +1,13 @@
-"""Training windows for the world models (docs/model_design.md).
+"""Training windows of the world models, from the flights written by scripts/generate_flights.py.
 
 Per time step (20 Hz), 16 quantities:
   state (9)     : Va, alpha, beta, p, q, r, phi, theta, vertical speed
   controls (4)  : elevator, aileron, rudder, throttle
-  wind (3)      : ESTIMATED wind expressed relative to the heading (along-track, cross-track, vertical)
-Heading and position are not given to the model (the dynamics do not depend on them); altitude is
-the integral of the vertical speed.
+  wind (3)      : estimated wind in the heading frame (along-track, cross-track, vertical)
+Heading and position are not given to the models (the dynamics do not depend on them); altitude is the integral of the
+vertical speed. Storm data sets add the radar image of the step after these 16 quantities.
 
-A window = H past steps + T future steps, entirely within the valid part of the flight.
+A window is H past steps + T future steps, entirely within the valid part of a flight.
 """
 from pathlib import Path
 
@@ -19,7 +19,8 @@ WIND = ["wind_along", "wind_cross", "wind_down"]
 FEATURES = STATE + CONTROLS + WIND
 N_STATE, N_CTRL, N_WIND = len(STATE), len(CONTROLS), len(WIND)
 N_FEAT = N_STATE + N_CTRL + N_WIND      # quantities per step; environment channels (radar), if any, come after them
-# known aircraft parameters (weighing, pendulum test), given to the v2 models and to the model C equations
+# aircraft parameters that can be measured on the ground: used by the equations of the physics head, and optional
+# input of the encoder (train_a.py --aircraft-input 1)
 AIRCRAFT = ["mass", "Ixx", "Iyy", "Izz", "Ixz"]
 
 
@@ -41,8 +42,7 @@ def features(data, ch, dt=0.05):
     psi = c["psi"]
     along = c["wind_n_est"] * np.cos(psi) + c["wind_e_est"] * np.sin(psi)
     cross = -c["wind_n_est"] * np.sin(psi) + c["wind_e_est"] * np.cos(psi)
-    # vertical speed: backward difference, (h_k - h_{k-1}) / dt, causal like the measurement in flight
-    # (scripts/closed_loop.py); a central difference would put h_{k+1} in step k (information from the future)
+    # vertical speed: backward difference (h_k - h_{k-1}) / dt, causal like the measurement of scripts/closed_loop.py
     hdot = np.empty_like(c["h"])
     hdot[:, 1:] = np.diff(c["h"], axis=1) / dt
     hdot[:, 0] = hdot[:, 1]
@@ -65,11 +65,6 @@ def env_features(data, ch):
     return data[:, :, idx].astype(np.float32)
 
 
-# per-flight randomization factors in the metadata of every set (motor power factor, CG shift, aerodynamic scale
-# factors): simulator ground truth, never a model input
-ORACLE = ["power_scale", "cg_shift"] + [f"aero_scale_{k}" for k in ("CD", "CY", "CL", "Cl", "Cm", "Cn")]
-
-
 def aircraft_params(meta):
     """(n, 5) float32: mass and inertias of each flight, in AIRCRAFT order."""
     return np.stack([meta[k] for k in AIRCRAFT], 1).astype(np.float32)
@@ -82,16 +77,6 @@ def privileged_params(meta):
     names = list(AIRCRAFT) + [k for k in ("power_scale", "cg_shift", "servo_tau") if k in meta]
     names += sorted(k for k in meta if k.startswith("aero_scale_"))
     return np.stack([np.asarray(meta[k], np.float64) for k in names], 1).astype(np.float32), names
-
-
-def true_wind_features(data, ch):
-    """True wind (mean + gusts, without turbulence) in the heading frame, (n, K, 3): used for the
-    "known wind" evaluation, to separate the model error from what is unpredictable."""
-    c = {k: data[:, :, i].astype(np.float64) for i, k in enumerate(ch)}
-    psi = c["psi"]
-    along = c["wind_n"] * np.cos(psi) + c["wind_e"] * np.sin(psi)
-    cross = -c["wind_n"] * np.sin(psi) + c["wind_e"] * np.cos(psi)
-    return np.stack([along, cross, c["wind_d"]], -1).astype(np.float32)
 
 
 def window_starts(alive, length):
@@ -107,7 +92,7 @@ def window_starts(alive, length):
 
 
 class Normalizer:
-    """Per-quantity standardization (zero mean, unit variance), statistics computed on the training flights."""
+    """Standardization of each quantity, with the statistics of the training flights."""
 
     def __init__(self, mean, std):
         self.mean, self.std = np.asarray(mean, np.float32), np.asarray(std, np.float32)
@@ -138,9 +123,8 @@ class Normalizer:
 
 
 def split_mask(meta, split, seed=0):
-    """Mask of the flights in a split (train / val / test), as recorded at generation time (set 'train').
-    The other sets have no split (everything is 'test'): for local trials on a small set,
-    one is drawn (80/10/10) with a fixed seed."""
+    """Mask of the flights of a split (train, val or test), as recorded when the set "train" was generated. The other
+    sets are all "test": to try something on a small set, an 80/10/10 split is then drawn with a fixed seed."""
     s = meta["split"]
     if (s == "train").any():
         return s == split
@@ -149,7 +133,7 @@ def split_mask(meta, split, seed=0):
 
 
 class WindowSampler:
-    """Draws batches of windows (past H + future T) directly from an in-memory array.
+    """Draws batches of windows (H past + T future steps) from an in-memory array Xn (n, K, C).
     P (n, 5), optional: aircraft parameters of each flight (aircraft_params)."""
 
     def __init__(self, Xn, alive, H, T, seed=0, P=None):
@@ -173,9 +157,3 @@ class WindowSampler:
 
     def fixed_rows(self, B, seed=123):
         return np.random.default_rng(seed).choice(len(self.idx), min(B, len(self.idx)), replace=False)
-
-    def batch(self, B):
-        return self.gather(self.sample_rows(B))
-
-    def fixed(self, B, seed=123):
-        return self.gather(self.fixed_rows(B, seed))

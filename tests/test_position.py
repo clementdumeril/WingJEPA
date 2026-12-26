@@ -1,15 +1,10 @@
 """Position rebuilt from predicted states (scripts/eval_skyjepa.py: heading from the predicted rates, air velocity
 rotated to north-east plus the held wind, then integrated)."""
-import sys
-from pathlib import Path
-
 import numpy as np
+from eval_skyjepa import kinematics
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from eval_skyjepa import kinematics  # noqa: E402
-from wingjepa.data.windows import STATE  # noqa: E402
-from wingjepa.eval.io import DT  # noqa: E402
+from wingjepa.data.windows import STATE
+from wingjepa.eval.io import DT
 
 
 def level_flight(L, **kw):

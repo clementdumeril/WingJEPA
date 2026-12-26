@@ -1,26 +1,18 @@
-"""Does a world model respond to its commands like the aircraft? The quantity MPPI relies on.
+"""Does a model predict the effect of its commands? Compares its response to an offset command with the simulator's.
 
-For test windows of a calm-air set (data_advanced), each command channel (elevator, aileron, rudder, throttle) is
-offset by +-delta over the whole future (the MPPI horizon, 1 s by default), and the response
+For test windows in calm air, each command (elevator, aileron, rudder, throttle) is offset by +-delta over the whole
+horizon, and the predicted response
   dS/du = (S(u + delta) - S(u - delta)) / (2 delta)
-of the predicted states is compared with the TRUE response, obtained by re-simulating the same aircraft from the
-same recorded state (scripts/generate_flights.py metadata: mass, inertias, motor, CG, servo time constant,
-aerodynamic factors; steady wind, no gusts) with the same offset commands. Differences of two simulations cancel
-the replay error to first order; the replay error itself is printed (unperturbed re-simulation vs recording).
+is compared with the true one, obtained by simulating the same aircraft (its parameters are in the metadata of the
+flights) from the same recorded state with the same offset commands. The error of the replay without offset is printed.
 
-Per model, channel and state of interest, at 0.25, 0.5 and 1 s: median model and true response, correlation across
-windows between model and true response, fraction of windows where they have the same sign (--times: other times,
-with --horizon-s at least as long). Units: deg, deg/s,
-m/s per 1 deg of surface or per 0.1 of throttle. Writes <model_dir>/command_response<tag>.json.
+Input:  a data set (--data-dir, --set) and its config, trained runs (--models).
+Output: <run>/command_response<tag>.json. Per aircraft group, command, state and time: median predicted and true
+        response, their correlation and the fraction of windows with the same sign. Units: deg, deg/s or m/s, per 1 deg
+        of surface or per 0.1 of throttle.
 
---noise-kind gauss|realistic --noise s: the measured past states given to the model are noisy (the same noisy past
-for the +delta and -delta predictions, one fixed draw per aircraft group, the same for every model): gauss = i.i.d.
-Gaussian of s * std (std of --std-from, else each model's own), realistic = s times the sensor suite of
-wingjepa/data/sensors.py (alpha and beta measured too). The true response is unchanged. Use --tag to keep the
-clean file, e.g. --tag _gauss0.5.
-
-Usage: python scripts/command_response.py --data-dir data/data_advanced --config configs/data_advanced.yaml \
-           --models runs/mlp_adv_s0 runs/jepa_adv_s0 runs/jepapi_adv_s0
+  python scripts/command_response.py --data-dir data/data_advanced --config configs/data_advanced.yaml \\
+      --models runs/mlp_advh_s0 runs/jepapi_advh_s0
 """
 import argparse
 import json
@@ -34,7 +26,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wingjepa.data.sensors import draw_np, observe_np  # noqa: E402
 from wingjepa.data.windows import N_STATE, STATE, aircraft_params, features, load_set  # noqa: E402
-from wingjepa.eval.io import DT, load_model, predict, starts  # noqa: E402
+from wingjepa.eval.io import DT, EXTREME, IN_RANGE, load_model, predict, starts  # noqa: E402
 from wingjepa.sim import common as sc  # noqa: E402
 from wingjepa.sim.advanced_plane import AdvancedPlane  # noqa: E402
 
@@ -45,17 +37,20 @@ CHANNELS = {"elevator": (0, np.deg2rad(2.0), np.deg2rad(1.0), ["q", "theta", "al
             "rudder": (2, np.deg2rad(2.0), np.deg2rad(1.0), ["r", "beta"]),
             "throttle": (3, 0.05, 0.1, ["Va", "hdot"])}
 TIMES = [0.25, 0.5, 1.0]
-SHOW = lambda k: 1.0 if k in ("Va", "hdot") else DEG              # display factor of each state
+
+
+def display(k):
+    """Factor from the unit of the state k to the printed one (angles in degrees)."""
+    return 1.0 if k in ("Va", "hdot") else DEG
 
 
 def aircraft(p, meta, f):
     """AdvancedPlane batch rebuilt from the metadata of flights f."""
     aero = {k[len("aero_scale_"):]: meta[k][f] for k in meta if k.startswith("aero_scale_")}
     ov = dict(mass=meta["mass"][f], Ixx=meta["Ixx"][f], Iyy=meta["Iyy"][f], Izz=meta["Izz"][f], Ixz=meta["Ixz"][f],
-              motor_k=meta["power_scale"][f], cg_shift=meta["cg_shift"][f], aero_scale=aero)
-    if "servo_tau" in meta:
-        ov["servo_tau"] = meta["servo_tau"][f]
-    return AdvancedPlane(p, len(f), None, ov)
+              motor_k=meta["power_scale"][f], cg_shift=meta["cg_shift"][f], servo_tau=meta["servo_tau"][f],
+              aero_scale=aero)
+    return AdvancedPlane(p, len(f), ov)
 
 
 def simulate(ac, Y0, cmds, wind, dt_sim):
@@ -83,19 +78,20 @@ def stats(m, t):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", required=True)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-dir", required=True, help="data set directory (scripts/generate_flights.py)")
     ap.add_argument("--config", default="configs/data_advanced.yaml", help="data config (aircraft, sim dt)")
-    ap.add_argument("--models", nargs="+", required=True)
-    ap.add_argument("--set", default="test_long")
-    ap.add_argument("--horizon-s", type=float, default=1.0)
+    ap.add_argument("--models", nargs="+", required=True, help="run directories (config.json, model.pt)")
+    ap.add_argument("--set", default="test_long", help="set of flights")
+    ap.add_argument("--horizon-s", type=float, default=1.0, help="s, how long the command is offset")
     ap.add_argument("--times", type=float, nargs="+", default=TIMES, help="s, where the response is read")
-    ap.add_argument("--max-rollouts", type=int, default=500, help="per aircraft group")
-    ap.add_argument("--tag", default="")
-    ap.add_argument("--noise-kind", choices=["gauss", "realistic"], default="gauss")
+    ap.add_argument("--max-rollouts", type=int, default=500, help="windows per aircraft group")
+    ap.add_argument("--tag", default="", help="suffix of the output file")
+    ap.add_argument("--noise-kind", choices=["gauss", "realistic"], default="gauss",
+                    help="noise on the measured past: white, in std of each state, or the sensors of data/sensors.py")
     ap.add_argument("--noise", type=float, default=0.0, help="noise level on the measured past (0: clean)")
     ap.add_argument("--std-from", default=None, help="run whose training std is the unit of the Gaussian noise")
-    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
+    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")), help="CPU threads")
     a = ap.parse_args()
     if max(a.times) > a.horizon_s:
         ap.error("--times beyond --horizon-s")
@@ -117,7 +113,7 @@ def main():
         std_common = np.asarray(json.load(open(Path(a.std_from) / "config.json"))["norm"]["std"][:N_STATE])
     test = meta["is_test_aircraft"].astype(bool)
     results = {d: {} for d, *_ in models}
-    for gname, gm in (("avions_entrainement", ~test), ("avions_de_test", test)):
+    for gname, gm in ((IN_RANGE, ~test), (EXTREME, test)):
         st = starts(alive & gm[:, None], Hm, L, int(5 / DT))
         if len(st) > a.max_rollouts:
             st = st[np.sort(rng.choice(len(st), a.max_rollouts, replace=False))]
@@ -134,16 +130,17 @@ def main():
         rec = seq[:, Hm:, :N_STATE]
         err = np.median(np.abs(replay - rec), 0)                           # (L, 9)
         print(f"\n== {gname}: {len(st)} windows of {a.horizon_s:g} s; replay error at {a.horizon_s:g} s (median): "
-              + ", ".join(f"{k} {err[-1, i] * SHOW(k):.2f}" for i, k in enumerate(STATE)))
+              + ", ".join(f"{k} {err[-1, i] * display(k):.2f}" for i, k in enumerate(STATE)))
         truth = {}
         for name, (c, dlt, _, _) in CHANNELS.items():
             up, dn = cmds.copy(), cmds.copy()
             up[:, :, c] += dlt
             dn[:, :, c] -= dlt
             truth[name] = (simulate(ac, Y0, up, wind, dt_sim) - simulate(ac, Y0, dn, wind, dt_sim)) / (2 * dlt)
-        if a.noise > 0:                       # one draw per group, own generator: the windows above are unchanged
+        if a.noise > 0:                       # one draw per aircraft group, the same for every model
             nrng = np.random.default_rng(21)
-            real = draw_np(nrng, (len(seq), Hm, N_STATE)) if a.noise_kind == "realistic" else                 nrng.standard_normal((len(seq), Hm, N_STATE))
+            shape = (len(seq), Hm, N_STATE)
+            real = draw_np(nrng, shape) if a.noise_kind == "realistic" else nrng.standard_normal(shape)
         for d, model, mc, norm in models:
             H = mc["H"]
             acp = P[f] if (mc.get("aircraft_input") or mc.get("head") == "physics") else None
@@ -165,9 +162,9 @@ def main():
                 resp = (predict(model, norm, up, H, True, acp) - predict(model, norm, dn, H, True, acp)) / (2 * dlt)
                 res[name] = {}
                 for key in keys:
-                    i = STATE.index(key)
-                    res[name][key] = {f"{t:g}": stats(resp[:, int(round(t / DT)) - 1, i] * unit * SHOW(key),
-                                                      truth[name][:, int(round(t / DT)) - 1, i] * unit * SHOW(key))
+                    i, scale = STATE.index(key), unit * display(key)
+                    res[name][key] = {f"{t:g}": stats(resp[:, int(round(t / DT)) - 1, i] * scale,
+                                                      truth[name][:, int(round(t / DT)) - 1, i] * scale)
                                       for t in a.times}
                 key = keys[0]
                 s = res[name][key][f"{t_show:g}"]

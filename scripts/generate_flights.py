@@ -1,11 +1,11 @@
-"""Generate a shard of 6DoF flights and write it as .npz + .json.
+"""Generates one shard of simulated flights: random aircraft, autopilot, wind and excitations of a data config.
 
-Usage: python scripts/generate_flights.py --config configs/data_advanced.yaml --set train --shard 3 --n-shards 20
-Each shard has its own seed (seed + 1000 * set index + shard): shards are independent.
-Aircraft: the `aircraft` key of the aircraft config named by the data config (aircraft.config) selects the
-simulator: advanced_plane (configs/advanced_plane.yaml, wingjepa/sim/advanced_plane.py) or the archived Ultra Stick
-120 with the NASA tables (archive/ultrastick/configs/*.yaml, imported only then; prerequisite:
-bash archive/ultrastick/scripts/fetch_umn.sh, once).
+Input:  a data config (configs/data_*.yaml), which names the aircraft config and defines the sets (train, test_long).
+Output: <out>/<name>/<set>_shard<k>.npz: data (flights, steps, channels) at 20 Hz, channel names, train/val/test split
+        and the parameters of each aircraft; and a .json summary next to it (flights that stayed in the envelope).
+Each shard has its own seed (config seed + 1000 * index of the set + shard), so the shards can run in parallel.
+
+  python scripts/generate_flights.py --config configs/data_advanced.yaml --set train --shard 3 --n-shards 20
 """
 import argparse
 import json
@@ -17,7 +17,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from wingjepa.sim import advanced_plane  # noqa: E402
+from wingjepa.sim.advanced_plane import AdvancedPlane, sample_overrides  # noqa: E402
 from wingjepa.sim.common import (DA, DE, DR, H, OM, P, PHI, PSI, Q, R, TH, U, V, W, XN, YE,  # noqa: E402
                                  dcm_body_to_ned, load_config)
 from wingjepa.sim.pilot import LAT_NAMES, TECS, TYPE_NAMES, lateral, make_profiles  # noqa: E402
@@ -35,25 +35,16 @@ AERO = ("CD", "CY", "CL", "Cl", "Cm", "Cn")
 
 
 def make_aircraft(rng, n, p, ranges, is_test):
-    """Batch of aircraft with per-flight randomization: AdvancedPlane when the aircraft config says
-    `aircraft: advanced_plane` (ranges: the data config's aircraft.ranges, else the aircraft config's own
-    randomization section), the archived Ultra Stick 120 (NASA tables) when it names an Ultra Stick.
-    Returns (simulator, overrides)."""
-    if p.get("aircraft") == "advanced_plane":
-        ov = advanced_plane.sample_overrides(rng, n, p, ranges, is_test)
-        return advanced_plane.AdvancedPlane(p, n, None, ov), ov
-    if str(p.get("aircraft", "")).startswith("ultrastick"):
-        from archive.ultrastick.ultrastick import FaserTables, UltraStick, sample_overrides
-        ov = sample_overrides(rng, n, p, ranges, is_test)
-        return UltraStick(p, n, FaserTables(p["aero_file"]), ov), ov
-    raise ValueError(f"aircraft config: unknown aircraft {p.get('aircraft')!r} (advanced_plane, ultrastick120)")
+    """n aircraft of config p with random parameters (ranges: aircraft.ranges of the data config, default: the
+    randomization section of the aircraft config). Returns the simulator and the parameters drawn."""
+    ov = sample_overrides(rng, n, p, ranges, is_test)
+    return AdvancedPlane(p, n, ov), ov
 
 
 def draw_upsets(rng, n, c):
-    """Start of the recorded flight away from trim (sim.upset of the data config), for a fraction c["prob"] of
-    the flights: bank and pitch added to the trimmed attitude, airspeed scaled (kept in c["V_bounds"]), angle of
-    attack and sideslip added, body rates added. Each [lo, hi] is a magnitude with a random sign. Drawn after
-    every other draw, so a config without `upset` keeps its random sequence."""
+    """Upsets of a fraction c["prob"] of the flights (sim.upset of the data config): when the recording starts, bank,
+    pitch, angle of attack, sideslip and body rates are added to the trimmed state and the airspeed is scaled. Each
+    [lo, hi] is a magnitude, with a random sign."""
     on = rng.random(n) < c["prob"]
     sym = lambda r: rng.uniform(*r, n) * rng.choice([-1.0, 1.0], n)
     d = dict(dphi=np.deg2rad(sym(c["phi_deg"])), dtheta=np.deg2rad(sym(c["theta_deg"])),
@@ -85,6 +76,8 @@ def apply_upset(Y, d, V_bounds):
 
 
 def simulate(rng, n, duration, n_test, cfg):
+    """Fly n aircraft for `duration` seconds, the last n_test of them outside the training ranges.
+    Returns the records (n, K, channels), the metadata (dict of (n,) arrays) and the channel names."""
     sim, pil = cfg["sim"], cfg["pilot"]
     p = load_config(cfg["aircraft"]["config"])
     is_test = np.r_[np.zeros(n - n_test, bool), np.ones(n_test, bool)]
@@ -98,10 +91,11 @@ def simulate(rng, n, duration, n_test, cfg):
     V0 = rng.uniform(*pil["V_range"], n)
     psi0 = rng.uniform(-np.pi, np.pi, n)
     Y, cmd0, thr0, trim_ok = ac.trim(V0, h=h0, psi=psi0)
-    if not trim_ok.all():   # aircraft cannot be trimmed at V0 (e.g. too little power): retry at 18 m/s
-        V0 = np.where(trim_ok, V0, sim.get("trim_retry_V", 18.0))
+    if not trim_ok.all():   # no trim at V0 (for instance too little power): retry at a cruise speed
+        V0 = np.where(trim_ok, V0, sim["trim_retry_V"])
         Y2, c2, t2, ok2 = ac.trim(V0, h=h0, psi=psi0)
-        Y, cmd0, thr0 = np.where(trim_ok[:, None], Y, Y2), np.where(trim_ok[:, None], cmd0, c2), np.where(trim_ok, thr0, t2)
+        Y, cmd0 = np.where(trim_ok[:, None], Y, Y2), np.where(trim_ok[:, None], cmd0, c2)
+        thr0 = np.where(trim_ok, thr0, t2)
         trim_ok = trim_ok | ok2
     wind = Wind(rng, n, cfg["wind"], sim["warmup_s"] + duration)
     prof = make_profiles(rng, n, K, dt_ctrl, pil, h0, V0)
@@ -109,9 +103,8 @@ def simulate(rng, n, duration, n_test, cfg):
     lim, prot, lat_g = sim["limits"], pil["protection"], pil["lateral"]["gains"]
     up = sim.get("upset")                          # optional: recovery from an attitude far from trim
     ups = draw_upsets(rng, n, up) if up else None
-    # optional storm cells (storm section of the data config): own generator, drawn last, so a config without
-    # `storm` keeps its random sequence. Placed ahead of where each aircraft starts recording (straight trimmed
-    # flight during the warm-up, drifting with the mean wind)
+    # optional storm cells, placed ahead of where each aircraft starts recording (straight trimmed flight during the
+    # warm-up, drifting with the mean wind). Own generator, so the other draws are those of a config without storm
     st_cfg = cfg.get("storm")
     storm = None
     if st_cfg:
@@ -151,9 +144,8 @@ def simulate(rng, n, duration, n_test, cfg):
         psidot = g * np.tan(np.clip(phi, -1.3, 1.3)) / Va                # coordinated turn
         q_ref, r_ref = psidot * np.cos(th) * np.sin(phi), psidot * np.cos(th) * np.cos(phi)
 
-        # Envelope protection: near stall or at an excessive attitude, take over control.
-        # True air data (gusts included) smoothed over ~0.5 s, like the filtered sensors of an
-        # autopilot: turbulence spikes are ignored, genuine excursions out of the envelope are not.
+        # envelope protection: near the stall or at an excessive attitude, the autopilot levels the aircraft. The air
+        # data are filtered (prot.filter_tau_s), so that turbulence spikes do not trigger it
         if kk == 0:
             air_f = np.stack([Va, alpha, beta], 1)
         if k == 0 and ups is not None:             # the upset developed before the recording: filter settled on it
@@ -182,11 +174,11 @@ def simulate(rng, n, duration, n_test, cfg):
             eoff, freeze = eoff & ~protect, freeze & ~protect
             add = np.where(protect[:, None], 0.0, add)
 
-        # bank angle limited at low speed (the load factor of a turn brings the aircraft closer to stall):
-        # bank_min_lim_deg up to bank_lim_V[0], rising to bank_deg[1] at bank_lim_V[1] (default 15 -> 23 m/s)
-        V_lo, V_hi = pil["lateral"].get("bank_lim_V", (15.0, 23.0))
-        bank_max = np.deg2rad(pil["lateral"]["bank_min_lim_deg"]) + np.deg2rad(
-            pil["lateral"]["bank_deg"][1] - pil["lateral"]["bank_min_lim_deg"]) * np.clip((Va - V_lo) / (V_hi - V_lo), 0, 1)
+        # bank limited at low speed (the load factor of a turn brings the stall closer): bank_min_lim_deg up to
+        # bank_lim_V[0], rising to bank_deg[1] at bank_lim_V[1]
+        V_lo, V_hi = pil["lateral"]["bank_lim_V"]
+        lim_lo, lim_hi = pil["lateral"]["bank_min_lim_deg"], pil["lateral"]["bank_deg"][1]
+        bank_max = np.deg2rad(lim_lo) + np.deg2rad(lim_hi - lim_lo) * np.clip((Va - V_lo) / (V_hi - V_lo), 0, 1)
         phi_ref = np.clip(phi_ref, -bank_max, bank_max)
         de_c, thr_c = tecs(Va, am, gamma, th, Y[:, Q], q_ref, Y[:, H], h_ref, V_ref, eoff, freeze, dt_ctrl)
         da_c, dr_c = lateral(phi_ref, phi, Y[:, P], Y[:, R], r_ref, beta, lat_g, cmd0[:, 1], cmd0[:, 2])
@@ -224,7 +216,7 @@ def simulate(rng, n, duration, n_test, cfg):
             gb, gn = gust_body(Y, t)
             wind_est = wind.step_estimate(wind.steady + gn, dt_sim)
             Yn = ac.step(Y, cmd, thr, gb, wind.steady, dt_sim)
-            # envelope checked at every integration step: a flight that leaves it is frozen at its last valid state
+            # a flight that leaves the envelope is frozen at its last valid state
             with np.errstate(all="ignore"):
                 vr = Yn[:, U:W + 1] - gb
                 Va_n = np.linalg.norm(vr, axis=1)
@@ -244,8 +236,7 @@ def simulate(rng, n, duration, n_test, cfg):
     meta = dict(type=prof["types"], lat_mode=prof["lat"], is_test_aircraft=is_test, h0=h0, V0=V0,
                 trim_ok=trim_ok, mass=ov["mass"], Ixx=ov["Ixx"], Iyy=ov["Iyy"], Izz=ov["Izz"], Ixz=ov["Ixz"],
                 power_scale=ov["power_scale"], cg_shift=ov["cg_shift"],
-                **{f"aero_scale_{k}": v for k, v in ov["aero_scale"].items()},     # AERO (+ Cmq, de, da, dr)
-                **{k: ov[k] for k in ("servo_tau",) if k in ov},                    # advanced_plane only
+                **{f"aero_scale_{k}": v for k, v in ov["aero_scale"].items()}, servo_tau=ov["servo_tau"],
                 wind_steady_n=wind.steady[:, 0], wind_steady_e=wind.steady[:, 1], wind_steady_d=wind.steady[:, 2],
                 turb_level=wind.turb_level, t_dead=t_dead)
     if ups is not None:
@@ -256,12 +247,12 @@ def simulate(rng, n, duration, n_test, cfg):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--set", required=True)
-    ap.add_argument("--shard", type=int, required=True)
-    ap.add_argument("--n-shards", type=int, required=True)
-    ap.add_argument("--out", default=None)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", required=True, help="data config, for instance configs/data_advanced.yaml")
+    ap.add_argument("--set", required=True, help="set of the config: smoke, train or test_long")
+    ap.add_argument("--shard", type=int, required=True, help="index of this shard, from 0")
+    ap.add_argument("--n-shards", type=int, required=True, help="number of shards the set is split into")
+    ap.add_argument("--out", default=None, help="parent directory of the dataset (default: out_dir of the config)")
     a = ap.parse_args()
 
     cfg = yaml.safe_load(open(a.config, encoding="utf-8"))
@@ -275,8 +266,7 @@ def main():
     rec, meta, channels = simulate(rng, n, s["duration_s"], n_test, cfg)
     elapsed = time.time() - t0
 
-    split = rng.choice(["train", "val", "test"], size=n, p=cfg["split"]) if a.set == "train" \
-        else np.full(n, "test")
+    split = rng.choice(["train", "val", "test"], size=n, p=cfg["split"]) if a.set == "train" else np.full(n, "test")
     out = Path(a.out or cfg["out_dir"]) / cfg["name"]
     out.mkdir(parents=True, exist_ok=True)
     stem = out / f"{a.set}_shard{a.shard:03d}"

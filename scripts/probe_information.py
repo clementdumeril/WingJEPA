@@ -1,25 +1,20 @@
-"""Where is the information lost in a latent world model? Linear probes and command sensitivities.
+"""What does the latent contain? Linear probes and command sensitivities of trained models, on test flights.
 
-For test windows of a set (data_advanced test_long by default), t being the last measured step:
-  1. encoder: ridge probes from z_t = E(past) to each of the 9 current states s_t, and to each per-flight aircraft
-     factor of the metadata (mass, inertias, motor, CG, servo time constant, aerodynamic groups: privileged_params);
-  2. rollout: ridge probes from the predicted latent zhat_{t+k} (k = 1, 5, 10, 20 steps) to the TRUE state s_{t+k},
-     next to the same probe from the encoder latent of the true window ending at t+k (the JEPA target: what the
-     latent could hold), the R^2 of the model's own head (MLP decoder; the physics head also reads s_t and the
-     commands directly) and a linear reference without any model: ridge from (s_t, commands in (t, t+k]) to s_{t+k};
-  3. commands: finite-difference sensitivity of zhat_{t+k} to each command channel offset by +-delta over the whole
-     horizon (offsets of command_response.py): RMS over the latent dimensions of |dz/du| / (std of zhat_{t+k} across
-     windows), per 1 deg of surface or 0.1 of throttle, median over windows; the same for the predicted states.
-     The JEPA target E(true window at t+k) cannot be perturbed, so its dependence on the commands is measured by
-     regression: share of its variance explained by ridge from (z_t, commands in (t, t+k]) minus that from z_t alone
-     (and the same for zhat_{t+k}, to compare what the predictor uses with what the target contains).
-Ridge: closed form (numpy), features standardized on the fitting half, fitted on the windows of half of the flights and
-scored (R^2) on those of the other half: split by flight. Latent targets (part 3) pool their dimensions (1 - total
-squared error / total variance). mlp_direct runs have no latent: only their head R^2 and state sensitivities.
-CPU only. Writes <model_dir>/probe_information<tag>.json and prints a compact table.
+With t the last measured step and k the rollout step (1, 5, 10, 20):
+  1. encoder: linear probes from the latent z_t to the 9 states s_t and to the parameters of the aircraft;
+  2. rollout: probes from the predicted latent zhat_{t+k} to the true state s_{t+k}, next to the same probe on the
+     encoder latent of the true window (what the JEPA target holds), the R^2 of the model's own head, and a linear
+     reference without model, from s_t and the commands;
+  3. commands: finite-difference sensitivity of the predicted latent and states to each command (offsets of
+     command_response.py), per 1 deg or 0.1 of throttle, divided by the spread over the windows; and the share of the
+     variance of the target (or predicted) latent explained by the commands on top of z_t.
+The probes are ridge regressions fitted on half of the flights and scored (R^2) on the other half. A model without a
+latent (MLP) only gets the R^2 of its predictions and its state sensitivities.
 
-Usage: python scripts/probe_information.py --data-dir data/data_advanced --config configs/data_advanced.yaml \
-           --models runs/a0_advh_s0 runs/jepa_advh_s0 runs/jepapi_advh_s0 runs/jepaphys_advh_s0 runs/mlp_advh_s0
+Input:  a data set (--data-dir, --set) and trained runs (--models).
+Output: <run>/probe_information<tag>.json and a table on the terminal.
+
+  python scripts/probe_information.py --data-dir data/data_advanced --models runs/jepa_advh_s0 runs/a0_advh_s0
 """
 import argparse
 import json
@@ -80,7 +75,7 @@ def run(model, norm, seq, H, ac, batch=512):
 
 @torch.no_grad()
 def encode_true(model, norm, seq, H, ac, k, batch=512):
-    """Encoder latent of the TRUE window of H steps ending at t+k (N, D): the JEPA target of step k
+    """Encoder latent of the true window of H steps ending at t+k (N, D): the JEPA target of step k
     (WorldModel.target_latents); an asymmetric (--target-priv) run gets its context encoder here, not its target one."""
     out = []
     for i in range(0, len(seq), batch):
@@ -96,8 +91,14 @@ def sensitivity(base, up, dn, dlt, unit):
     return np.median(np.sqrt((d ** 2).mean(-1)), 0)
 
 
-named = lambda v, names: {n: float(x) for n, x in zip(names, v)}
-avg = lambda dct: float(np.nanmean(list(dct.values())))
+def named(v, names):
+    """{name: value} of a row of numbers."""
+    return {n: float(x) for n, x in zip(names, v)}
+
+
+def avg(dct):
+    """Mean of the values, constant columns (NaN) left out."""
+    return float(np.nanmean(list(dct.values())))
 
 
 def show(d, res):
@@ -114,27 +115,26 @@ def show(d, res):
           "| cmd gain: target  zhat")
     for k in KS:
         r, cm = res["rollout"][str(k)], res["command"][str(k)]
-        cell = lambda key: f"{avg(r[key]):5.2f}" if key in r else "    -"
-        sens = lambda key: "/".join(f"{v:.2f}" for v in cm[key].values()) if key in cm else "-"
-        gain = lambda key: f"{cm[key]['gain']:+6.3f}" if key in cm else "     -"
-        print(f"  {k:2d}  {cell('zhat')}  {cell('target')}  {cell('head')}  {cell('linear_ref')}  | "
-              f"{sens('latent_sens'):>21s} | {sens('state_sens'):>21s} |         {gain('target_cmd_share')}  "
-              f"{gain('pred_cmd_share')}")
+        cell = "  ".join(f"{avg(r[key]):5.2f}" if key in r else "    -"
+                         for key in ("zhat", "target", "head", "linear_ref"))
+        sens = " | ".join(f"{'/'.join(f'{v:.2f}' for v in cm[key].values()) if key in cm else '-':>21s}"
+                          for key in ("latent_sens", "state_sens"))
+        gain = "  ".join(f"{cm[key]['gain']:+6.3f}" if key in cm else "     -"
+                         for key in ("target_cmd_share", "pred_cmd_share"))
+        print(f"  {k:2d}  {cell}  | {sens} |         {gain}")
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", required=True)
-    ap.add_argument("--config", default="configs/data_advanced.yaml",
-                    help="data config: unused here (no re-simulation), kept for the command_response.py command line")
-    ap.add_argument("--models", nargs="+", required=True)
-    ap.add_argument("--set", default="test_long")
-    ap.add_argument("--max-windows", type=int, default=4000)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-dir", required=True, help="data set directory (scripts/generate_flights.py)")
+    ap.add_argument("--models", nargs="+", required=True, help="run directories (config.json, model.pt)")
+    ap.add_argument("--set", default="test_long", help="set of flights")
+    ap.add_argument("--max-windows", type=int, default=4000, help="test windows")
     ap.add_argument("--stride-s", type=float, default=1.0, help="spacing of the window starts within a flight")
     ap.add_argument("--ridge", type=float, default=1e-3, help="ridge penalty per window, on standardized features")
     ap.add_argument("--seed", type=int, default=0, help="window draw and flight split")
-    ap.add_argument("--tag", default="")
-    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
+    ap.add_argument("--tag", default="", help="suffix of the output file")
+    ap.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")), help="CPU threads")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     data, ch, meta = load_set(a.data_dir, a.set)

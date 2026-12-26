@@ -1,15 +1,18 @@
-"""Step responses of the data-generation autopilot (TECS + lateral pilot, wingjepa/sim/pilot.py) on the
-advanced_plane, with the gains of a data config (default configs/data_advanced.yaml): the nominal aircraft and
-four corners of the extreme randomization box. Same control loop as scripts/generate_flights.py (20 Hz commands,
-RK4 0.01 s, angle of attack filtered for the TECS limiter), without envelope protection.
+"""Step responses of the autopilot that records the flights (wingjepa/sim/pilot.py), used to choose its gains.
 
-Scenarios: altitude step +20 m at 15 m/s; speed step 12 -> 18 m/s; 30 deg bank turn at 15 m/s; 2-1-1 elevator
-excitation (3 deg, unit 0.3 s) with the autopilot frozen; engine-off glide (speed target 12 m/s).
+The gains of a data config fly the nominal aircraft and four corners of the extreme parameter ranges, in the control
+loop of scripts/generate_flights.py without its envelope protection: altitude step of 20 m, airspeed step from 12 to
+18 m/s, 30 deg bank turn, 2-1-1 elevator excitation with the autopilot frozen, engine-off glide. Then 80 random aircraft
+fly six scenarios at the edge of the envelope, and the losses are counted.
 
-Usage: python scripts/tune_advanced_pilot.py --out <directory> [--config configs/data_advanced.yaml]
+Input:  a data config (gains, parameter ranges).
+Output: <out>/pilot_summary.txt and one PNG per manoeuvre.
+
+  python scripts/tune_advanced_pilot.py --config configs/data_advanced.yaml --out runs/tune_pilot
 """
 import argparse
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +20,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wingjepa.sim.advanced_plane import (AdvancedPlane, H, P, PHI, Q, R, TH, U, W,  # noqa: E402
-                                         dcm_body_to_ned, load_config)
+                                         dcm_body_to_ned, load_config, sample_overrides)
 from wingjepa.sim.pilot import TECS, lateral  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +30,7 @@ NAMES = ["nominal", "corner A (heavy, weak, draggy, aft CG, slow)", "corner B (l
 
 
 def corners(p, ranges):
-    """Overrides: nominal + 4 corners of the extreme box (every factor at +-its limit r1)."""
+    """Overrides: nominal + 4 corners of the extreme box (every factor at +-its limit)."""
     keys = ["mass", "inertia", "motor_k", "cg_shift", "servo_tau"] + list(ranges["aero"])
     lim = np.array([ranges[k][1] for k in keys[:5]] + [ranges["aero"][k][1] for k in ranges["aero"]])
     # A: heavy, high inertia, weak motor, aft CG, slow servos, every aero group low except the drag (high)
@@ -39,6 +42,16 @@ def corners(p, ranges):
     return dict(mass=p["mass"] * f[:, 0], Ixx=p["Ixx"] * f[:, 1], Iyy=p["Iyy"] * f[:, 1], Izz=p["Izz"] * f[:, 1],
                 motor_k=f[:, 2], cg_shift=f[:, 3] - 1, servo_tau=p["servo_tau"] * f[:, 4],
                 aero_scale={k: f[:, ia + i] for i, k in enumerate(ranges["aero"])})
+
+
+def constant(n, v):
+    """Reference t -> (n,) equal to v."""
+    return lambda t: np.full(n, float(v))
+
+
+def step_at(n, t0, a0, a1):
+    """Reference t -> (n,) that goes from a0 to a1 at t0."""
+    return lambda t: np.full(n, a1 if t >= t0 else a0, float)
 
 
 def fly(ac, cfg, V0, T, h_ref, V_ref, phi_ref, de_add=None, freeze=None, eoff=None):
@@ -95,9 +108,9 @@ def settle(t, x, target, band, t0):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--config", default="configs/data_advanced.yaml")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", required=True, help="output directory")
+    ap.add_argument("--config", default="configs/data_advanced.yaml", help="data config, relative to the repository")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -106,10 +119,12 @@ def main():
     ov = corners(p, cfg["aircraft"]["ranges"])
     n = len(NAMES)
     ac = AdvancedPlane(p, n, overrides=ov)
-    const = lambda v: (lambda t: np.full(n, float(v)))
-    step = lambda t0, a0, a1: (lambda t: np.full(n, a1 if t >= t0 else a0, float))
+    const, step = partial(constant, n), partial(step_at, n)
     lines = []
-    say = lambda s="": (print(s), lines.append(s))
+
+    def say(s=""):
+        print(s)
+        lines.append(s)
 
     import matplotlib
     matplotlib.use("Agg")
@@ -119,7 +134,8 @@ def main():
         fig, axs = plt.subplots(len(panels), 1, figsize=(10, 2.1 * len(panels)), sharex=True)
         for ax, (key, scale, lab) in zip(axs, panels):
             for i in range(n):
-                ax.plot(rec["t"][i], rec[key][i] * scale, lw=1.3 if i == 0 else 0.9, label=NAMES[i] if ax is axs[0] else None)
+                ax.plot(rec["t"][i], rec[key][i] * scale, lw=1.3 if i == 0 else 0.9,
+                        label=NAMES[i] if ax is axs[0] else None)
             if refs and key in refs:
                 ax.plot(rec["t"][0], refs[key], "k:", lw=1)
             ax.set_ylabel(lab, fontsize=9)
@@ -138,8 +154,9 @@ def main():
     t = r["t"][0]
     say("Altitude step +20 m at 15 m/s (band +-1 m)")
     for i in range(n):
-        say(f"  {NAMES[i]:48s} overshoot {max(r['h'][i].max() - 20, 0):5.2f} m, settling {settle(t, r['h'][i], 20, 1.0, 2):5.2f} s,"
-            f" |dV| max {np.abs(r['Va'][i] - 15).max():4.2f} m/s, alpha max {r['alpha'][i].max() * d:5.2f} deg")
+        say(f"  {NAMES[i]:48s} overshoot {max(r['h'][i].max() - 20, 0):5.2f} m, settling "
+            f"{settle(t, r['h'][i], 20, 1.0, 2):5.2f} s, |dV| max {np.abs(r['Va'][i] - 15).max():4.2f} m/s, "
+            f"alpha max {r['alpha'][i].max() * d:5.2f} deg")
     plot(r, [("h", 1, "h - h0 (m)"), ("Va", 1, "Va (m/s)"), ("theta", d, "theta (deg)"), ("alpha", d, "alpha (deg)"),
              ("de", d, "de (deg)"), ("thr", 1, "throttle")], "altitude step +20 m (TECS)", "pilot_altitude_step.png",
          refs={"h": np.where(t >= 2, 20, 0)})
@@ -176,7 +193,10 @@ def main():
         if 2 + 3 * u <= tt < 2 + 4 * u:
             return amp
         return 0.0
-    fz = lambda tt: np.full(n, 2 <= tt < 2 + 4 * u + 2.5)
+
+    def fz(tt):
+        return np.full(n, 2 <= tt < 2 + 4 * u + 2.5)
+
     r = fly(ac, cfg, 15.0, 15.0, const(0.0), const(15.0), const(0.0), de_add=de_add, freeze=fz)
     t2 = r["t"][0]
     say("2-1-1 elevator excitation (3 deg, unit 0.3 s) with the autopilot frozen 2-5.7 s, then TECS")
@@ -189,8 +209,7 @@ def main():
              ("Va", 1, "Va (m/s)"), ("h", 1, "h - h0 (m)")], "2-1-1 elevator excitation, autopilot frozen 2-5.7 s",
          "pilot_211_elevator.png")
     # 5. engine-off glide
-    eo = lambda tt: np.full(n, tt >= 2)
-    r = fly(ac, cfg, 15.0, T, const(0.0), const(12.0), const(0.0), eoff=eo)
+    r = fly(ac, cfg, 15.0, T, const(0.0), const(12.0), const(0.0), eoff=lambda tt: np.full(n, tt >= 2))
     say("Engine-off glide from 15 m/s (speed target 12 m/s, theta_glide_0 + speed loop)")
     last = t >= T - 5
     for i in range(n):
@@ -201,14 +220,13 @@ def main():
             f"deg, theta {r['theta'][i, last].mean() * d:5.1f} deg")
     plot(r, [("Va", 1, "Va (m/s)"), ("h", 1, "h - h0 (m)"), ("theta", d, "theta (deg)"), ("alpha", d, "alpha (deg)"),
              ("de", d, "de (deg)")], "engine-off glide (speed target 12 m/s)", "pilot_glide.png")
-    robustness(cfg, p, say)
+    edge_of_envelope(cfg, p, say)
     (out / "pilot_summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def robustness(cfg, p, say, n_each=40):
-    """Edge-of-envelope scenarios on random aircraft (training ranges and extreme box corners): count the flights
-    that leave a sane envelope (|theta| > 45 deg, alpha outside [-15, 20] deg, Va < 6 m/s, |phi| > 60 deg)."""
-    from wingjepa.sim.advanced_plane import sample_overrides
+def edge_of_envelope(cfg, p, say, n_each=40):
+    """Six scenarios near the limits on random aircraft (training ranges and extreme box corners): count the flights
+    that leave the envelope (|theta| > 45 deg, alpha outside [-15, 20] deg, Va < 6 m/s, |phi| > 60 deg)."""
     rng = np.random.default_rng(7)
     r = cfg["aircraft"]["ranges"]
     o_train = sample_overrides(rng, n_each, p, r)
@@ -219,13 +237,12 @@ def robustness(cfg, p, say, n_each=40):
                  motor_k=f[:, 2], cg_shift=f[:, 3] - 1, servo_tau=p["servo_tau"] * f[:, 4],
                  aero_scale={k: f[:, 5 + i] for i, k in enumerate(r["aero"])})
     say()
-    say(f"Robustness: {n_each} training aircraft + {n_each} extreme corners, flights leaving the sane envelope "
-        f"(|theta| > 45, alpha outside [-15, 20] deg, Va < 6 m/s, |phi| > 60 deg), 20 s each")
+    say(f"Edge of the envelope: {n_each} training aircraft + {n_each} extreme corners, 20 s each; out of envelope: "
+        "|theta| > 45, alpha outside [-15, 20] deg, Va < 6 m/s, |phi| > 60 deg")
     for label, o in (("training", o_train), ("extreme", o_ext)):
         ac = AdvancedPlane(p, n_each, overrides=o)
         n = n_each
-        const = lambda v: (lambda t: np.full(n, float(v)))
-        step = lambda t0, a0, a1: (lambda t: np.full(n, a1 if t >= t0 else a0, float))
+        const, step = partial(constant, n), partial(step_at, n)
         scen = {
             "alt +20 m at 10 m/s": dict(V0=10.0, h_ref=step(2, 0, 20), V_ref=const(10.0), phi_ref=const(0.0)),
             "alt -20 m at 22 m/s": dict(V0=22.0, h_ref=step(2, 0, -20), V_ref=const(22.0), phi_ref=const(0.0)),

@@ -1,16 +1,12 @@
-"""Plain MLP dynamics model (Nagabandi et al. 2018), the simplest neural baseline: no encoder, no latent.
+"""MLP dynamics model on the state (Nagabandi et al. 2018), without encoder or latent: the "MLP" of the results.
 
-  input of step k : last H measured / predicted states (H x 9), the H commands that led to them (H x 4),
+  input of step k : last H measured or predicted states (H x 9), the H commands that led to them (H x 4),
                     command and wind applied from step k to k+1 (7), aircraft parameters if aircraft_input (5)
-  output          : state increment, in normalized units: s_{k+1} = s_k + MLP(...)
-The standardization is affine per quantity, so a normalized increment is the physical increment divided by
-the std of the quantity, and the prediction decodes like those of the other models (Normalizer.state_inverse).
-Rollout: autoregressive over the T future steps, each predicted state is appended to the sliding window; the
-commands of the window are the commands actually applied (past) or given (future), as for the other models.
-Parameters: with n_in = 13 H + 7 (+ 5 with aircraft_input) and hidden widths h_1..h_n,
-  sum_l (n_{l-1} + 1) n_l with n_0 = n_in, n_{n+1} = 9; H = 11 and 50,50: 10559.
-Same interface as WorldModel for the evaluation and control scripts (predict_states, future_inputs, n_params,
-n_ctx); latent = False tells the scripts that there is no latent to probe or straighten.
+  output          : state increment in normalized units, s_{k+1} = s_k + MLP(...)
+
+The rollout is autoregressive: each predicted state enters the sliding window. Size with H = 11 and hidden widths 50,50:
+10,559 parameters. Same interface as WorldModel (predict_states, future_inputs, n_params, n_ctx); latent = False tells
+the scripts that there is no latent.
 """
 import torch
 import torch.nn as nn

@@ -1,6 +1,12 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
-title: "WingJEPA: where physics should enter a learned world model of a fixed-wing UAV"
+title: "WingJEPA: learned world models that fly a fixed-wing aircraft"
+abstract: >-
+  Learned dynamics models of a fixed-wing drone used by an MPPI controller, trained in simulation on aircraft with
+  randomized parameters and flown in PX4/Gazebo software-in-the-loop, with a comparison of a JEPA latent, a predictive
+  latent and a plain MLP.
+type: software
+version: 0.1.0
 authors:
   - family-names: Dumeril
     given-names: Clément
@@ -11,6 +17,7 @@ url: "https://clement.dumeril.net"
 keywords:
   - world model
   - JEPA
-  - physics-informed machine learning
+  - model predictive control
+  - MPPI
   - fixed-wing UAV
-  - flight dynamics
+  - PX4

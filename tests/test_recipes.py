@@ -1,21 +1,18 @@
-"""Every recipe of the SkyJEPA test suite on the advanced_plane, built from the command line of scripts/train_a.py
-(the flags of the cluster runs) with the advanced_plane prior, then one forward pass on random data. No training."""
+"""Every kind of model of the study, built from the command line of scripts/train_a.py, then one forward pass on random
+data and a save / load round trip. No training."""
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from train_a import build_parser, resolve
+
+from wingjepa.data.windows import FEATURES, N_STATE, Normalizer
+from wingjepa.eval.io import load_model
+from wingjepa.models.jepa import model_from_config
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-from train_a import REMOVED, build_parser, resolve  # noqa: E402
-from wingjepa.data.windows import FEATURES, N_STATE, Normalizer  # noqa: E402
-from wingjepa.eval.io import load_model  # noqa: E402
-from wingjepa.models.jepa import model_from_config  # noqa: E402
-
 PRIOR = str(ROOT / "configs/priors/advanced_plane_nul.json")
 ARCH = ("--H 11 --channels 8,8,16 --dilations 1,2,4 --z-dim 24 --aircraft-input 0 --action-encoder 1 --T 20 "
         "--batch 2048 --warmup 4000 --steps1 24000 --sigreg-steps 20 --device cuda").split()
@@ -33,6 +30,7 @@ RECIPES = {   # run name -> (options after --mode, trunk run or None)
     "jepa_affine": ("jepa --predictor affine", None),
     "jepa_tw2": ("jepa --target-window 2", None),
     "c_jepa_residual": ("c_jepa --head-kind residual", "jepa"),
+    "c_jepa_state_command": ("c_jepa --head-kind residual --head-inputs su", "jepa"),
     "c_jepa_affine": (f"c_jepa --prior {PRIOR}", "jepa_affine"),
     "c_jepa_param": (f"c_jepa --prior {PRIOR} --correction param --param-bound 1", "jepa"),
     "mlp_nt": ("mlp_direct --mlp-hidden 50,50 --noisy-targets 1", None),
@@ -86,8 +84,6 @@ def test_recipe_builds_and_predicts(runs, name):
         assert a.head == "residual"
     else:
         assert a.head == ("physics" if a.mode in ("c_direct", "c_jepa") else "mlp")
-    for k, off in REMOVED.items():                                     # config.json keys of the removed options
-        assert getattr(a, k) == off
     torch.manual_seed(1)
     B, T = 4, a.T_max or a.T
     seq = 0.5 * torch.randn(B, a.H + T, 16)

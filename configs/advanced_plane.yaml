@@ -12,7 +12,7 @@ mass: 1.005                    # kg: base link 1 kg + propeller 5 g
 Ixx: 0.197563975               # kg m2: 0.197563 + 9.75e-07 (propeller about its axis)
 Iyy: 0.146509604               # 0.1458929 + 0.000166704 + 0.005 * 0.3^2 (propeller, parallel axis)
 Izz: 0.148317604               # 0.1477 + 0.000167604 + 0.005 * 0.3^2
-Ixz: 0.0                       # diagonal tensor in the SDF (kept for the UltraStick interface; FLU = FRD for it)
+Ixz: 0.0                       # diagonal tensor in the SDF
 g: 9.8                         # m/s2, Gazebo's default world (not 9.80665)
 
 # --- air -----------------------------------------------------------------------------------------------------------
@@ -84,8 +84,8 @@ motor_tau_down: 0.025          # s, when slowing down (timeConstantDown)
 
 # --- control surfaces -----------------------------------------------------------------------------------------------
 # Gazebo's joint position controller (gain 10) against the joint damping (1): first order, 0.1 s, no rate limit.
-# WingJEPA (UMN) conventions: de > 0 trailing edge down (nose down), da > 0 rolls left, dr > 0 trailing edge left
-# (yaws left). Order [de, da, dr] as UltraStick.
+# WingJEPA conventions: de > 0 trailing edge down (nose down), da > 0 rolls left, dr > 0 trailing edge left
+# (yaws left). Order [de, da, dr].
 servo_tau: 0.1                 # s
 act_max: [0.7853981633974483, 0.7853981633974483, 0.7853981633974483]      # rad (45 deg, servo +-1)
 act_min: [-0.7853981633974483, -0.7853981633974483, -0.7853981633974483]

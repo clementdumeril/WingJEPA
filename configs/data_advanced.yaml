@@ -90,7 +90,7 @@ pilot:
     bank_lim_V: [10.0, 14.0]    # ... rising to bank_deg[1] at 14 m/s
     # roll: 1 rad aileron -> 132 rad/s2 at 15 m/s against a roll damping of 8.4 1/s: k_phi 0.15 gives a ~4.4 rad/s
     # bank loop (PX4 FW_R_TC 0.4 s: 90 % of a 30 deg step in 1.3 s), k_p 0.04 damps the slow-servo, weak-aileron
-    # corner (UltraStick's 0.8 / 0.15 would be 5x too strong: the elevons are very effective on 0.2 kg m2);
+    # corner (low gains: the ailerons are very effective on 0.2 kg m2);
     # yaw damper and sideslip feedback against the 0.25-damped dutch roll (1 rad rudder -> 43 rad/s2 against a
     # weathercock stiffness of 46 1/s2: k_beta 0.6 adds ~55 %). No integrator: 1-2 deg steady bank error
     gains: {k_phi: 0.15, k_p: 0.04, k_r: 0.12, k_beta: 0.6}
@@ -126,14 +126,14 @@ pilot:
     theta_cmd_max: 0.35         # 20 deg
     k_th: 0.7                   # elevator per rad of pitch error: ~5 rad/s attitude loop (gamma_dot 6.9 k_th); 0.9
                                 # leaves pitch limit cycles in ~3 % of the extreme corners, 1.0 a divergence
-    k_q: 0.15                   # elevator per rad/s of pitch rate (as UltraStick): below 0.1, 2-10 % of the extreme
+    k_q: 0.15                   # elevator per rad/s of pitch rate: below 0.1, 2-10 % of the extreme
                                 # corners (light, slow servos, weak Cm) keep a pitch limit cycle under the TECS
     alpha_floor_deg: -5.0       # angle-of-attack limiter (filtered angle of attack)
     alpha_ceil_deg: 10.0        # CL 0.95: below the protection threshold
     k_alpha: 0.5                # 0.5 rad elevator per rad of alpha excess: the elevator is strong (Cm_de -1.48 /rad
-                                # against a pitch stiffness of -3.2 /rad), half of UltraStick's 1.0
+                                # against a pitch stiffness of -3.2 /rad)
 
 closed_loop:                    # scripts/closed_loop.py (MPPI test): targets and envelope penalties for this airplane
-  V_range: [11.0, 19.0]         # m/s, airspeed targets (Ultra Stick: 17-25)
+  V_range: [11.0, 19.0]         # m/s, airspeed targets
   alpha_max: 0.17               # rad (10 deg)
   V_min: 9.0                    # m/s

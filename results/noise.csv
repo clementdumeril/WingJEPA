@@ -1,0 +1,225 @@
+model,trained_on,run,aircraft,n_aircraft,seeds,noise,level,state_error_1s_mean,state_error_1s_std,position_3s_m_mean,position_3s_m_std
+MLP,clean data,mlp_advh,in_range,200,3,white,0,0.043,0.001,,
+MLP,clean data,mlp_advh,in_range,200,3,white,0.25,0.278,0.003,,
+MLP,clean data,mlp_advh,in_range,200,3,white,0.5,0.519,0.006,,
+MLP,clean data,mlp_advh,in_range,200,3,white,1,0.997,0.019,,
+MLP,clean data,mlp_advh,in_range,200,3,realistic,0,0.043,0.001,1.87,0.03
+MLP,clean data,mlp_advh,in_range,200,3,realistic,1,0.346,0.007,5.89,0.08
+MLP,clean data,mlp_advh,in_range,200,3,realistic,2,0.658,0.016,11.16,0.19
+MLP,clean data,mlp_advh,in_range,200,3,realistic,4,1.279,0.022,22.29,1.69
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,white,0,0.051,0.001,,
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,white,0.25,0.544,0.026,,
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,white,0.5,1.043,0.051,,
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,white,1,1.946,0.088,,
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,realistic,0,0.051,0.001,2.35,0.02
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,realistic,1,0.586,0.044,8.53,1.27
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,realistic,2,1.122,0.098,15.45,2.23
+Predictive + MLP head,clean data,a0_advh,in_range,200,3,realistic,4,2.123,0.167,26.02,3.63
+Predictive + physics head,clean data,a0pi_advh,in_range,200,3,white,0,0.055,0.001,,
+Predictive + physics head,clean data,a0pi_advh,in_range,200,3,white,0.25,0.502,0.034,,
+Predictive + physics head,clean data,a0pi_advh,in_range,200,3,white,0.5,0.956,0.062,,
+Predictive + physics head,clean data,a0pi_advh,in_range,200,3,white,1,1.774,0.113,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,in_range,200,3,white,0,0.051,0.001,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,in_range,200,3,white,0.25,0.423,0.005,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,in_range,200,3,white,0.5,0.771,0.003,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,in_range,200,3,white,1,1.343,0.048,,
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,white,0,0.252,0.012,,
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,white,0.25,0.446,0.042,,
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,white,0.5,0.695,0.079,,
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,white,1,1.177,0.208,,
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,realistic,0,0.252,0.012,4.88,0.13
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,realistic,1,0.508,0.011,7.44,0.40
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,realistic,2,0.811,0.030,12.19,0.39
+JEPA + MLP head,clean data,jepa_advh,in_range,200,3,realistic,4,1.426,0.015,22.93,1.10
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,white,0,0.094,0.002,,
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,white,0.25,0.282,0.003,,
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,white,0.5,0.508,0.008,,
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,white,1,0.994,0.017,,
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,realistic,0,0.094,0.002,2.48,0.02
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,realistic,1,0.356,0.005,5.26,0.25
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,realistic,2,0.656,0.002,9.20,0.65
+JEPA + residual head,clean data,jeparesid_advh,in_range,200,3,realistic,4,1.285,0.021,16.46,1.32
+WingJEPA,clean data,jepapi_advh,in_range,200,3,white,0,0.099,0.002,,
+WingJEPA,clean data,jepapi_advh,in_range,200,3,white,0.25,0.263,0.001,,
+WingJEPA,clean data,jepapi_advh,in_range,200,3,white,0.5,0.478,0.004,,
+WingJEPA,clean data,jepapi_advh,in_range,200,3,white,1,0.955,0.016,,
+WingJEPA,clean data,jepapi_advh,in_range,200,3,realistic,0,0.099,0.002,2.44,0.01
+WingJEPA,clean data,jepapi_advh,in_range,200,3,realistic,1,0.289,0.000,3.80,0.09
+WingJEPA,clean data,jepapi_advh,in_range,200,3,realistic,2,0.537,0.004,6.32,0.30
+WingJEPA,clean data,jepapi_advh,in_range,200,3,realistic,4,1.072,0.021,12.18,0.34
+State-command head,clean data,jepressu_advh,in_range,200,3,white,0,0.103,0.003,,
+State-command head,clean data,jepressu_advh,in_range,200,3,white,0.25,0.264,0.004,,
+State-command head,clean data,jepressu_advh,in_range,200,3,white,0.5,0.477,0.005,,
+State-command head,clean data,jepressu_advh,in_range,200,3,white,1,0.937,0.008,,
+State-command head,clean data,jepressu_advh,in_range,200,3,realistic,0,0.103,0.003,2.58,0.04
+State-command head,clean data,jepressu_advh,in_range,200,3,realistic,1,0.343,0.003,5.14,0.01
+State-command head,clean data,jepressu_advh,in_range,200,3,realistic,2,0.638,0.006,8.35,0.25
+State-command head,clean data,jepressu_advh,in_range,200,3,realistic,4,1.242,0.016,13.74,0.82
+MLP,noisy inputs,mlpn_advh,in_range,200,3,white,0,0.076,0.001,,
+MLP,noisy inputs,mlpn_advh,in_range,200,3,white,0.25,0.102,0.002,,
+MLP,noisy inputs,mlpn_advh,in_range,200,3,white,0.5,0.154,0.004,,
+MLP,noisy inputs,mlpn_advh,in_range,200,3,white,1,0.284,0.006,,
+MLP,noisy inputs,mlpn_advh,in_range,200,3,realistic,0,0.076,0.001,2.17,0.03
+MLP,noisy inputs,mlpn_advh,in_range,200,3,realistic,1,0.182,0.003,3.11,0.12
+MLP,noisy inputs,mlpn_advh,in_range,200,3,realistic,2,0.333,0.005,4.98,0.08
+MLP,noisy inputs,mlpn_advh,in_range,200,3,realistic,4,0.665,0.005,9.47,0.37
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,white,0,0.082,0.001,,
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,white,0.25,0.106,0.001,,
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,white,0.5,0.156,0.001,,
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,white,1,0.271,0.003,,
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,realistic,0,0.082,0.001,2.43,0.05
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,realistic,1,0.174,0.001,3.08,0.03
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,realistic,2,0.300,0.004,4.53,0.06
+Predictive + MLP head,noisy inputs,a0n_advh,in_range,200,3,realistic,4,0.588,0.012,8.25,0.32
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,white,0,0.249,0.018,,
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,white,0.25,0.262,0.017,,
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,white,0.5,0.308,0.018,,
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,white,1,0.449,0.022,,
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,realistic,0,0.249,0.018,4.78,0.22
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,realistic,1,0.302,0.019,5.26,0.24
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,realistic,2,0.415,0.019,6.78,0.20
+JEPA + MLP head,noisy inputs,jepan_advh,in_range,200,3,realistic,4,0.678,0.023,12.08,0.85
+MLP,noisy recordings,mlp_advnt,in_range,200,3,white,0,0.068,0.001,,
+MLP,noisy recordings,mlp_advnt,in_range,200,3,white,0.25,0.139,0.001,,
+MLP,noisy recordings,mlp_advnt,in_range,200,3,white,0.5,0.242,0.004,,
+MLP,noisy recordings,mlp_advnt,in_range,200,3,white,1,0.475,0.017,,
+MLP,noisy recordings,mlp_advnt,in_range,200,3,realistic,0,0.068,0.001,2.09,0.04
+MLP,noisy recordings,mlp_advnt,in_range,200,3,realistic,1,0.215,0.000,2.38,0.04
+MLP,noisy recordings,mlp_advnt,in_range,200,3,realistic,2,0.377,0.003,3.12,0.03
+MLP,noisy recordings,mlp_advnt,in_range,200,3,realistic,4,0.706,0.010,5.16,0.08
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,white,0,0.074,0.001,,
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,white,0.25,0.132,0.001,,
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,white,0.5,0.223,0.005,,
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,white,1,0.435,0.018,,
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,realistic,0,0.074,0.001,2.91,0.38
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,realistic,1,0.214,0.002,3.11,0.33
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,realistic,2,0.377,0.001,3.66,0.25
+Predictive + MLP head,noisy recordings,a0_advnt,in_range,200,3,realistic,4,0.692,0.004,5.32,0.05
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,white,0,0.250,0.004,,
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,white,0.25,0.273,0.006,,
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,white,0.5,0.334,0.004,,
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,white,1,0.512,0.014,,
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,realistic,0,0.250,0.004,4.42,0.06
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,realistic,1,0.270,0.008,4.60,0.05
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,realistic,2,0.322,0.022,5.08,0.05
+JEPA + MLP head,noisy recordings,jepa_advnt,in_range,200,3,realistic,4,0.458,0.040,6.68,0.08
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,white,0,0.125,0.001,,
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,white,0.25,0.219,0.001,,
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,white,0.5,0.381,0.007,,
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,white,1,0.740,0.008,,
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,realistic,0,0.125,0.001,2.73,0.02
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,realistic,1,0.199,0.004,3.05,0.03
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,realistic,2,0.312,0.007,3.89,0.04
+WingJEPA,noisy recordings,jepapi_advnt,in_range,200,3,realistic,4,0.591,0.013,6.47,0.10
+MLP,clean data,mlp_advh,extreme,200,3,white,0,0.094,0.005,,
+MLP,clean data,mlp_advh,extreme,200,3,white,0.25,0.316,0.002,,
+MLP,clean data,mlp_advh,extreme,200,3,white,0.5,0.553,0.003,,
+MLP,clean data,mlp_advh,extreme,200,3,white,1,1.030,0.017,,
+MLP,clean data,mlp_advh,extreme,200,3,realistic,0,0.094,0.005,2.92,0.05
+MLP,clean data,mlp_advh,extreme,200,3,realistic,1,0.376,0.006,6.39,0.13
+MLP,clean data,mlp_advh,extreme,200,3,realistic,2,0.685,0.016,11.55,0.34
+MLP,clean data,mlp_advh,extreme,200,3,realistic,4,1.306,0.014,22.66,1.90
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,white,0,0.110,0.005,,
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,white,0.25,0.581,0.030,,
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,white,0.5,1.087,0.049,,
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,white,1,2.011,0.079,,
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,realistic,0,0.110,0.005,3.42,0.24
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,realistic,1,0.619,0.050,8.86,1.16
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,realistic,2,1.159,0.096,15.65,2.18
+Predictive + MLP head,clean data,a0_advh,extreme,200,3,realistic,4,2.166,0.167,26.13,3.61
+Predictive + physics head,clean data,a0pi_advh,extreme,200,3,white,0,0.145,0.001,,
+Predictive + physics head,clean data,a0pi_advh,extreme,200,3,white,0.25,0.553,0.029,,
+Predictive + physics head,clean data,a0pi_advh,extreme,200,3,white,0.5,1.010,0.065,,
+Predictive + physics head,clean data,a0pi_advh,extreme,200,3,white,1,1.859,0.123,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,extreme,200,3,white,0,0.109,0.004,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,extreme,200,3,white,0.25,0.464,0.004,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,extreme,200,3,white,0.5,0.808,0.004,,
+"Predictive + physics head, end-to-end",clean data,cdirect_advh,extreme,200,3,white,1,1.403,0.049,,
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,white,0,0.321,0.008,,
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,white,0.25,0.478,0.035,,
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,white,0.5,0.713,0.060,,
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,white,1,1.194,0.176,,
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,realistic,0,0.321,0.008,5.72,0.11
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,realistic,1,0.541,0.014,8.12,0.24
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,realistic,2,0.842,0.014,12.91,0.66
+JEPA + MLP head,clean data,jepa_advh,extreme,200,3,realistic,4,1.486,0.044,23.77,2.24
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,white,0,0.253,0.005,,
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,white,0.25,0.391,0.006,,
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,white,0.5,0.615,0.009,,
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,white,1,1.092,0.016,,
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,realistic,0,0.253,0.005,6.75,0.12
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,realistic,1,0.458,0.004,8.84,0.21
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,realistic,2,0.742,0.015,12.05,0.38
+JEPA + residual head,clean data,jeparesid_advh,extreme,200,3,realistic,4,1.344,0.035,18.48,1.01
+WingJEPA,clean data,jepapi_advh,extreme,200,3,white,0,0.277,0.006,,
+WingJEPA,clean data,jepapi_advh,extreme,200,3,white,0.25,0.401,0.001,,
+WingJEPA,clean data,jepapi_advh,extreme,200,3,white,0.5,0.609,0.004,,
+WingJEPA,clean data,jepapi_advh,extreme,200,3,white,1,1.082,0.014,,
+WingJEPA,clean data,jepapi_advh,extreme,200,3,realistic,0,0.277,0.006,6.94,0.21
+WingJEPA,clean data,jepapi_advh,extreme,200,3,realistic,1,0.432,0.005,8.23,0.42
+WingJEPA,clean data,jepapi_advh,extreme,200,3,realistic,2,0.657,0.012,10.67,0.87
+WingJEPA,clean data,jepapi_advh,extreme,200,3,realistic,4,1.158,0.036,17.26,2.04
+State-command head,clean data,jepressu_advh,extreme,200,3,white,0,0.259,0.003,,
+State-command head,clean data,jepressu_advh,extreme,200,3,white,0.25,0.374,0.003,,
+State-command head,clean data,jepressu_advh,extreme,200,3,white,0.5,0.576,0.005,,
+State-command head,clean data,jepressu_advh,extreme,200,3,white,1,1.022,0.007,,
+State-command head,clean data,jepressu_advh,extreme,200,3,realistic,0,0.259,0.003,6.90,0.20
+State-command head,clean data,jepressu_advh,extreme,200,3,realistic,1,0.444,0.002,8.66,0.13
+State-command head,clean data,jepressu_advh,extreme,200,3,realistic,2,0.720,0.005,11.04,0.19
+State-command head,clean data,jepressu_advh,extreme,200,3,realistic,4,1.278,0.013,15.65,0.76
+MLP,noisy inputs,mlpn_advh,extreme,200,3,white,0,0.143,0.004,,
+MLP,noisy inputs,mlpn_advh,extreme,200,3,white,0.25,0.161,0.004,,
+MLP,noisy inputs,mlpn_advh,extreme,200,3,white,0.5,0.210,0.004,,
+MLP,noisy inputs,mlpn_advh,extreme,200,3,white,1,0.332,0.001,,
+MLP,noisy inputs,mlpn_advh,extreme,200,3,realistic,0,0.143,0.004,3.90,0.10
+MLP,noisy inputs,mlpn_advh,extreme,200,3,realistic,1,0.241,0.006,4.55,0.15
+MLP,noisy inputs,mlpn_advh,extreme,200,3,realistic,2,0.391,0.005,6.14,0.13
+MLP,noisy inputs,mlpn_advh,extreme,200,3,realistic,4,0.715,0.003,10.38,0.26
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,white,0,0.157,0.003,,
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,white,0.25,0.173,0.002,,
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,white,0.5,0.214,0.002,,
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,white,1,0.320,0.004,,
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,realistic,0,0.157,0.003,4.22,0.16
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,realistic,1,0.235,0.002,4.63,0.14
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,realistic,2,0.360,0.001,5.75,0.14
+Predictive + MLP head,noisy inputs,a0n_advh,extreme,200,3,realistic,4,0.644,0.010,9.10,0.38
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,white,0,0.314,0.013,,
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,white,0.25,0.326,0.011,,
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,white,0.5,0.361,0.011,,
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,white,1,0.480,0.012,,
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,realistic,0,0.314,0.013,5.55,0.22
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,realistic,1,0.357,0.006,5.98,0.26
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,realistic,2,0.460,0.012,7.33,0.23
+JEPA + MLP head,noisy inputs,jepan_advh,extreme,200,3,realistic,4,0.707,0.033,12.27,0.88
+MLP,noisy recordings,mlp_advnt,extreme,200,3,white,0,0.126,0.001,,
+MLP,noisy recordings,mlp_advnt,extreme,200,3,white,0.25,0.184,0.001,,
+MLP,noisy recordings,mlp_advnt,extreme,200,3,white,0.5,0.289,0.004,,
+MLP,noisy recordings,mlp_advnt,extreme,200,3,white,1,0.520,0.015,,
+MLP,noisy recordings,mlp_advnt,extreme,200,3,realistic,0,0.126,0.001,3.57,0.06
+MLP,noisy recordings,mlp_advnt,extreme,200,3,realistic,1,0.267,0.001,3.77,0.06
+MLP,noisy recordings,mlp_advnt,extreme,200,3,realistic,2,0.434,0.003,4.31,0.04
+MLP,noisy recordings,mlp_advnt,extreme,200,3,realistic,4,0.755,0.012,6.07,0.03
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,white,0,0.148,0.003,,
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,white,0.25,0.188,0.003,,
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,white,0.5,0.273,0.005,,
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,white,1,0.483,0.019,,
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,realistic,0,0.148,0.003,4.30,0.28
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,realistic,1,0.273,0.003,4.45,0.27
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,realistic,2,0.436,0.002,4.85,0.23
+Predictive + MLP head,noisy recordings,a0_advnt,extreme,200,3,realistic,4,0.739,0.008,6.21,0.11
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,white,0,0.342,0.028,,
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,white,0.25,0.358,0.030,,
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,white,0.5,0.404,0.021,,
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,white,1,0.553,0.008,,
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,realistic,0,0.342,0.028,5.12,0.11
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,realistic,1,0.358,0.023,5.27,0.13
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,realistic,2,0.398,0.002,5.67,0.15
+JEPA + MLP head,noisy recordings,jepa_advnt,extreme,200,3,realistic,4,0.514,0.024,7.10,0.22
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,white,0,0.277,0.006,,
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,white,0.25,0.342,0.004,,
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,white,0.5,0.498,0.003,,
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,white,1,0.843,0.012,,
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,realistic,0,0.277,0.006,6.74,0.08
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,realistic,1,0.321,0.004,6.93,0.07
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,realistic,2,0.425,0.005,7.53,0.10
+WingJEPA,noisy recordings,jepapi_advnt,extreme,200,3,realistic,4,0.704,0.018,9.48,0.26

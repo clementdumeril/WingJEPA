@@ -1,0 +1,21 @@
+model,run,aircraft,n_aircraft,seeds,position_3s_m_mean,position_3s_m_std,attitude_3s_deg_mean,attitude_3s_deg_std,position_5s_m_mean,position_5s_m_std,state_error_1s_mean,state_error_1s_std,state_error_3s_mean,state_error_3s_std,compounding_3s_mean,compounding_3s_std
+Hold last state,hold_advh,in_range,200,1,10.08,,33.97,,27.32,,1.029,,1.295,,8.4,
+"MLP, one-step training",mlpT1_advh,in_range,200,3,2.66,0.09,7.94,0.33,7.68,0.27,0.203,0.007,0.510,0.026,28.9,1.9
+MLP,mlp_advh,in_range,200,3,1.87,0.03,4.74,0.17,4.78,0.13,0.138,0.002,0.273,0.009,8.0,0.2
+Predictive + MLP head,a0_advh,in_range,200,3,2.35,0.02,9.91,1.38,9.39,0.46,0.152,0.001,0.531,0.056,11.0,1.0
+Predictive + physics head,a0pi_advh,in_range,200,3,2.16,0.07,6.77,0.42,7.48,0.26,0.141,0.001,0.452,0.032,7.1,0.5
+"Predictive + physics head, end-to-end",cdirect_advh,in_range,200,3,1.96,0.08,5.12,0.18,6.12,0.52,0.130,0.002,0.338,0.024,6.2,0.5
+JEPA + MLP head,jepa_advh,in_range,200,3,4.88,0.13,16.48,0.73,14.23,0.39,0.601,0.027,0.784,0.026,1.8,0.0
+JEPA + residual head,jeparesid_advh,in_range,200,3,2.48,0.02,6.76,0.14,6.63,0.05,0.209,0.001,0.370,0.005,6.2,0.2
+WingJEPA,jepapi_advh,in_range,200,3,2.44,0.01,5.90,0.07,6.06,0.07,0.208,0.001,0.349,0.004,4.6,0.1
+State-command head,jepressu_advh,in_range,200,3,2.58,0.04,6.62,0.30,6.72,0.24,0.224,0.003,0.370,0.006,5.7,0.1
+Hold last state,hold_advh,extreme,200,1,9.63,,32.51,,26.02,,1.021,,1.282,,8.3,
+"MLP, one-step training",mlpT1_advh,extreme,200,3,5.07,0.18,15.90,1.05,14.83,0.90,0.435,0.018,1.075,0.075,21.1,1.7
+MLP,mlp_advh,extreme,200,3,2.92,0.05,9.43,0.14,8.59,0.14,0.279,0.003,0.546,0.006,8.0,0.1
+Predictive + MLP head,a0_advh,extreme,200,3,3.42,0.24,12.59,1.03,11.87,0.96,0.304,0.001,0.719,0.099,8.7,1.2
+Predictive + physics head,a0pi_advh,extreme,200,3,3.79,0.56,11.61,0.30,11.40,1.18,0.512,0.343,0.841,0.228,6.1,1.7
+"Predictive + physics head, end-to-end",cdirect_advh,extreme,200,3,3.40,0.15,10.58,0.61,10.89,0.76,0.270,0.004,0.680,0.063,5.4,0.5
+JEPA + MLP head,jepa_advh,extreme,200,3,5.72,0.11,19.04,0.83,16.14,0.43,0.632,0.026,0.841,0.015,1.6,0.0
+JEPA + residual head,jeparesid_advh,extreme,200,3,6.75,0.12,17.05,0.29,17.41,0.44,0.551,0.008,1.181,0.037,10.7,0.2
+WingJEPA,jepapi_advh,extreme,200,3,6.94,0.21,16.14,0.36,17.51,0.74,0.657,0.174,1.283,0.132,8.7,1.1
+State-command head,jepressu_advh,extreme,200,3,6.90,0.20,17.56,0.49,18.40,0.45,0.568,0.014,1.238,0.062,10.3,0.5

@@ -1,30 +1,37 @@
-"""Unroll-length sweep: one-step error and 3 s position error against the training unroll length T.
+"""Sweep of the training rollout length T: one-step error and 3 s position error on the test aircraft, three seeds.
 
-Runs `<family>T<t>_adv_s<seed>` (scripts/train_a.py --T t --T-max t, then scripts/eval_skyjepa.py), three seeds, test
-aircraft of data_advanced. T = 1 of the latent model is `pred_adv`, T = 20 is the default run of each family.
+Input:  results/tsweep.csv, or with --collect a directory of evaluated runs <name>_adv_s<seed> (this sweep has its own
+        suffix, cluster/submit_models.sh writes _advh), trained with
+        scripts/train_a.py --T t --T-max t and evaluated with scripts/eval_skyjepa.py.
+Output: docs/figures/tsweep.png, or with --collect results/tsweep.csv.
 
-  python scripts/plot_tsweep.py --collect runs     # on the cluster: eval_skyjepa_test_long.json -> results/tsweep.csv
-  python scripts/plot_tsweep.py                    # results/tsweep.csv -> docs/figures/tsweep.png
+  python scripts/plot_tsweep.py
 """
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from wingjepa.eval import EXTREME  # noqa: E402
+
+# run names of each family; T = 20 is the default run
 FAMILIES = {
     "mlp_direct": {1: "mlpT1", 2: "mlpT2", 5: "mlpT5", 10: "mlpT10", 20: "mlp", 40: "mlpT40"},
     "a0": {1: "pred", 2: "a0T2", 5: "a0T5", 10: "a0T10", 20: "a0", 40: "a0T40"},
     "jepa": {1: "jepaT1", 5: "jepaT5", 10: "jepaT10", 20: "jepa"},
 }
-LABEL = {"mlp_direct": "MLP on states", "a0": "latent model, prediction loss", "jepa": "latent model, JEPA loss"}
-STYLE = {"mlp_direct": ("#2a78d6", "o"), "a0": ("#eb6834", "s"), "jepa": ("#1baf7a", "^")}
+LABEL = {"mlp_direct": "MLP", "a0": "Predictive + MLP head", "jepa": "JEPA + MLP head"}
+STYLE = {"mlp_direct": ("#2a78d6", "o"), "a0": ("#eb6834", "s"), "jepa": ("#8e44ad", "^")}
 COLS = ["family", "T", "seed", "one_step", "err_1s", "pos_1p5s_m", "pos_3s_m"]
 
 
 def collect(runs, out):
+    """Table (csv) of the evaluations found in the directory runs."""
     rows = []
     for fam, names in FAMILIES.items():
         for T, name in names.items():
@@ -32,9 +39,11 @@ def collect(runs, out):
                 f = Path(runs) / f"{name}_adv_s{seed}" / "eval_skyjepa_test_long.json"
                 if not f.exists():
                     continue
-                r = json.load(open(f))["avions_de_test"]
+                r = json.load(open(f))[EXTREME]
                 rows.append([fam, T, seed, r["state_rmse_norm_teacher_forced"][0], r["state_rmse_norm"][19],
                              r["position_rmse_m"][29], r["position_rmse_m"][59]])
+    if not rows:
+        raise SystemExit(f"no evaluated run <name>_adv_s<seed> in {runs}")
     with open(out, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(COLS)
@@ -43,6 +52,7 @@ def collect(runs, out):
 
 
 def plot(csv_path, out):
+    """Figure of the table: mean over the seeds, and the spread of the 3 s error."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -71,7 +81,7 @@ def plot(csv_path, out):
         ax.set_xticks([1, 2, 5, 10, 20, 40])
         ax.set_xticklabels(["1", "2", "5", "10", "20", "40"])
         ax.minorticks_off()
-        ax.set_xlabel("training unroll length T (steps of 50 ms)")
+        ax.set_xlabel("training rollout length T (steps of 50 ms)")
         ax.set_ylabel(ylab)
         ax.set_ylim(bottom=0)
         ax.grid(axis="y", color=grid, lw=0.8, zorder=0)
@@ -82,10 +92,10 @@ def plot(csv_path, out):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--collect", default=None, help="runs directory to read the evaluations from")
-    ap.add_argument("--csv", default=str(ROOT / "results" / "tsweep.csv"))
-    ap.add_argument("--out", default=str(ROOT / "docs" / "figures" / "tsweep.png"))
+    ap.add_argument("--csv", default=str(ROOT / "results" / "tsweep.csv"), help="table to read, or to write")
+    ap.add_argument("--out", default=str(ROOT / "docs" / "figures" / "tsweep.png"), help="figure to write")
     a = ap.parse_args()
     if a.collect:
         collect(a.collect, a.csv)

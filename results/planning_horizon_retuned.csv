@@ -1,0 +1,5 @@
+model,run,horizon_s,aircraft,n_aircraft,seeds,samples,kept_pct,altitude_rmse_in_cells_m,altitude_rmse_m
+MLP,stmlp,1,extreme,100,1,1024,99.0,7.84,7.36
+WingJEPA,stjepapi,1,extreme,100,1,1024,98.0,8.52,7.69
+MLP,stmlp,5,extreme,100,1,1024,99.0,7.76,7.68
+WingJEPA,stjepapi,5,extreme,100,1,1024,99.0,10.94,9.35

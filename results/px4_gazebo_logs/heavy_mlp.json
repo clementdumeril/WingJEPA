@@ -1,0 +1,38 @@
+{
+ "aircraft": "heavy",
+ "controller": "MLP",
+ "run": "mlp_advh_s0",
+ "end": "duration reached",
+ "origin": [-83.684, 435.644],
+ "chi0": -2.57521,
+ "h0": 141.458,
+ "waypoints": [
+  [350, 0, 0],
+  [350, 250, 20],
+  [0, 250, 20],
+  [0, 0, -15],
+  [350, 0, -15],
+  [350, 250, 10],
+  [0, 250, 10],
+  [0, 0, 0]
+ ],
+ "gusts": [
+  [15, 1.5, "right", 3.0],
+  [40, 1.0, "down", 4.0],
+  [65, 1.5, "left", 3.0],
+  [90, 1.0, "up", 4.0],
+  [105, 1.5, "right", 3.0]
+ ],
+ "dt": 0.05,
+ "warm": 3.0,
+ "duration": 120.0,
+ "accept_radius": 40.0,
+ "speed": 15.0,
+ "planner": {
+  "samples": 512,
+  "horizon": 20,
+  "cpu_threads": 4,
+  "median_ms": 121,
+  "p95_ms": 342
+ }
+}

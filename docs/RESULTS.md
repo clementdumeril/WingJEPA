@@ -1,136 +1,159 @@
-# Detailed results
+# Results
 
-> These results come from the archived Ultra Stick 120 study. Its code is in
-> [`archive/ultrastick/`](../archive/ultrastick/README.txt); the tag `ultrastick-final` has the code as it was
-> for these runs, with the options since removed from the main code.
+Learned models of a 1 kg fixed-wing drone (PX4's `advanced_plane`), used by an MPPI controller. WingJEPA is a JEPA
+latent read by a physics head. It is compared with models trained on the same set of 20,000 simulated flights (80% of them
+for training), with about 11,000 parameters each (5,800 for the state-command head).
 
-Detail behind the [top-level README](../README.md). Implementation: [IMPLEMENTATION.md](IMPLEMENTATION.md). Earlier
-experiments in another setting (2 s of history, aircraft parameters as input, turbulence):
-[`results/README.md`](../results/README.md).
+- WingJEPA, whose physics head is given the true mass and inertia, keeps 99% of the aircraft outside its training range in
+  flight, without fine-tuning. It also flies PX4's aircraft in PX4/Gazebo.
+- A plain MLP trained on 20-step rollouts does as well in flight and predicts better without noise. The JEPA latent was
+  not necessary here.
+- Among the models trained on clean data and tested with realistic sensor noise, WingJEPA has the lowest error on in-range
+  aircraft. The Predictive + physics heads were not tested with it.
+- The predicted effect of the commands is a much better indicator of whether a model can fly than its prediction error.
 
-## The question
+Everything is simulated. Values are means over three training seeds; standard deviations, all conditions and
+definitions are in [results/](../results/README.md). *In-range* aircraft have parameters drawn from the training
+ranges. *Extreme* aircraft have every parameter outside them (mass 20 to 35% from nominal, inertias 30 to 45%).
 
-I repeat the SkyJEPA experiment (JEPA world model, frozen, read out by a physics-informed probe) on a simulated
-Ultra Stick 120. SkyJEPA (Rao et al., arXiv 2606.23444) reports that a JEPA trunk with a physics probe beats a model
-trained on the states, on a quadrotor. I asked whether that holds on a fixed wing, which is strongly nonlinear in
-angle of attack and sideslip, and whether the physics should sit in a frozen probe or be trained with the network.
-The same physics head trained end to end with the network predicts 5 s of flight with 5.8 m position error, against
-8.1 m for SkyJEPA's recipe and 14.3 m for a direct state-loss baseline.
+## Prediction
 
-## Open-loop prediction
+RMS error after 3 s, from the last 11 samples (0.5 s) of measurements and the commands, 200 test aircraft per group.
 
-All models share one network (TCN encoders, GRU predictor, about 11k parameters) and the settings of the paper;
-only the training recipe and the head change. Error at 5 s, open loop from 0.55 s of history and the commands,
-on 200 test flights (half of them on extreme aircraft, outside the training range). Mean over 3 seeds.
+| Model | Position, in-range (m) | Attitude, in-range (deg) | Position, extreme (m) |
+| --- | ---: | ---: | ---: |
+| Hold last state | 10.1 | 34.0 | 9.6 |
+| MLP, one-step training | 2.7 | 7.9 | 5.1 |
+| **MLP** | **1.9** | **4.7** | **2.9** |
+| Predictive + MLP head | 2.3 | 9.9 | 3.4 |
+| Predictive + physics head | 2.2 | 6.8 | 3.8 |
+| Predictive + physics head, end-to-end | 2.0 | 5.1 | 3.4 |
+| JEPA + MLP head | 4.9 | 16.5 | 5.7 |
+| WingJEPA | 2.4 | 5.9 | 6.9 |
+| State-command head (no latent) | 2.6 | 6.6 | 6.9 |
 
-| Model | Position, training-range (m) | Position, extreme (m) | Attitude, training-range (deg) | 1 s state error, noise 0.5 std |
-| --- | --- | --- | --- | --- |
-| Predictive: one-step state loss | 37.5 | 36.8 | 38.5 | 0.74 |
-| A0: state loss on 1 s rollouts, MLP head (baseline) | 14.3 | 18.2 | 22.9 | 0.76 |
-| JEPA, frozen, MLP probe | 15.4 | 18.5 | 23.2 | 0.57 |
-| JEPA, frozen, physics probe (SkyJEPA's recipe) | 8.1 | 23.6 | 9.7 | 0.45 |
-| Physics head trained end to end | 5.8 | 12.7 | 6.5 | 0.59 |
-| Port-Hamiltonian head, end to end | 6.2 | 13.1 | 7.6 | 0.59 |
-| A0 trained on noisy inputs | 13.8 | 18.5 | 22.8 | 0.15 |
+The physics head halves the position error of the JEPA latent. Most of that gain comes from reading the state and the
+commands: a head with these inputs and no equations of motion reaches 2.5 m. On extreme aircraft, WingJEPA extrapolates
+worse than the MLP. Source: [prediction.csv](../results/prediction.csv).
 
-Source: `results/<run>_s{0,1,2}/eval_skyjepa_test_long.json` (written by `scripts/eval_skyjepa.py`); the
-full table with all ten recipes is printed by `python archive/ultrastick/scripts/plot_skyjepa.py --runs results --out <dir>`.
-Figure: [`figures/paper_fig2.png`](figures/paper_fig2.png), made by `archive/ultrastick/scripts/plot_paper.py` (open loop, unseen 120 s
-flights, mean over 3 seeds, bands: min-max).
+## Sensor noise
 
-- SkyJEPA's ranking holds: with the physics probe a JEPA trunk beats an A0 trunk (8.1 m against 10.8 m), and with
-  an MLP probe the two tie. Most of the gain comes from the physics, not from JEPA.
-- Freezing is what costs: the physics head trained with the network is better on both aircraft sets, and the
-  frozen JEPA trunk does not transfer to extreme aircraft (23.6 m).
-- The frozen JEPA latent degrades more slowly with observation noise than A0, but simple noise augmentation of
-  A0's training inputs does much better (0.15 against 0.45).
+Position error after 3 s (m) with realistic sensors: airspeed 0.5 m/s, gyros 1 deg/s, angles 1 deg, climb rate 0.3 m/s,
+plus constant offsets. "x4" is four times this noise.
+
+| Model | Trained on | In-range, x1 | In-range, x4 | Extreme, x1 | Extreme, x4 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MLP | clean data | 5.9 | 22.3 | 6.4 | 22.7 |
+| Predictive + MLP head | clean data | 8.5 | 26.0 | 8.9 | 26.1 |
+| JEPA + MLP head | clean data | 7.4 | 22.9 | 8.1 | 23.8 |
+| State-command head | clean data | 5.1 | 13.7 | 8.7 | 15.7 |
+| WingJEPA | clean data | 3.8 | 12.2 | 8.2 | 17.3 |
+| MLP | noisy inputs | 3.1 | 9.5 | 4.5 | 10.4 |
+| MLP | noisy recordings | 2.4 | 5.2 | 3.8 | 6.1 |
+| WingJEPA | noisy recordings | 3.0 | 6.5 | 6.9 | 9.5 |
+
+On extreme aircraft, WingJEPA beats the MLP only from x2 upwards. Training with noise helps more than the choice of
+model, and the MLP then has a lower position error than WingJEPA. The missing row, WingJEPA with noisy inputs, was not
+trained on this dataset. Source: [noise.csv](../results/noise.csv).
 
 ## Closed loop
 
-An MPPI controller (256 samples, 1.5 s horizon) plans with each model and flies 40 aircraft for 60 s of altitude and
-speed changes, with sensor noise added to the measured states. Mean of both aircraft groups.
+MPPI flies each aircraft for 60 s, with a new altitude, airspeed and bank target every 10 s. "Kept" is the share of
+aircraft that never leave the flight envelope. TECS is the autopilot that flew the training data.
 
-| Controller | Airspeed RMS, no noise (m/s) | Airspeed RMS, noise 0.5 (m/s) | Aircraft kept, noise 0 / 0.5 |
-| --- | --- | --- | --- |
-| TECS autopilot (no model) | 1.52 | 1.80 | 100 % / 100 % |
-| MPPI + A0 | 1.02 | 1.93 | 99 % / 85 % |
-| MPPI + A0 trained on noisy inputs | 1.05 | 1.10 | 95 % / 94 % |
-| MPPI + JEPA, frozen, MLP probe | crashes | crashes | 0 % / 0 % |
-| MPPI + JEPA, frozen, physics probe | 1.07 | 1.18 | 100 % / 100 % |
-| MPPI + physics head, end to end | 1.00 | 1.22 | 100 % / 100 % |
+100 extreme aircraft, clean sensors, steady wind, no turbulence:
 
-![Airspeed and altitude error, survival and command activity of each MPPI controller vs sensor noise](figures/closed_loop_noise.png)
+| Controller | Kept (%) | Altitude RMSE (m) | Airspeed RMSE (m/s) | Bank RMSE (deg) |
+| --- | ---: | ---: | ---: | ---: |
+| TECS | 100 | 8.6 | 1.23 | 5.2 |
+| MLP | 100 | 7.3 | 0.95 | 4.3 |
+| Predictive + MLP head | 92 | 7.1 | 1.01 | 4.5 |
+| JEPA + MLP head | 0 | lost after 6 s on average | | |
+| WingJEPA | 99 | 7.4 | 1.01 | 4.3 |
+| State-command head | 100 | 7.3 | 1.01 | 4.5 |
 
-*Source: `results/closed_loop/sweep_nz*_s*.json` (`scripts/closed_loop.py`), figure by `archive/ultrastick/scripts/plot_closed_loop.py`.*
+The altitude error is dominated by the steps of the target. Harder conditions, on another 50 extreme aircraft (kept /
+altitude RMSE):
 
-Only the controllers with a physics head keep every aircraft at every noise level. The JEPA model read out by an
-MLP has an open-loop error close to A0's, yet MPPI crashes every aircraft with it within 7 to 11 s: open-loop error
-alone does not tell which model can be flown.
+| Condition | WingJEPA | Predictive + physics head | Predictive + MLP head | MLP | TECS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clean, no turbulence | 100% / 7.7 m | 100% / 7.5 m | 91% / 7.2 m | 100% / 7.4 m | 100% / 8.9 m |
+| Realistic sensors x4 | 100% / 9.4 m | not flown | 65% / 9.0 m | 100% / 10.7 m | 100% / 18.7 m |
+| White noise, 1 std | 98% / 9.5 m | 100% / 9.0 m | 58% / 9.4 m | 100% / 9.9 m | 100% / 41.5 m |
+| Severe turbulence | 95% / 13.4 m | 100% / 11.8 m | 86% / 8.4 m | 100% / 7.9 m | 100% / 10.3 m |
 
-## What I built
+Severe turbulence is the weak point of WingJEPA. Its physics head assumes a constant wind over the prediction, which is
+a likely cause that I did not isolate. Source: [closed_loop.csv](../results/closed_loop.csv).
 
-Paths on main; at the tag `ultrastick-final` the archived files were in `wingjepa/sim/`, `configs/` and `scripts/`.
+## Command response
 
-- `archive/ultrastick/ultrastick.py`: a Python port of the University of Minnesota Ultra Stick 120 6-DoF model (NASA
-  wind-tunnel tables), with Dryden turbulence, gusts and a TECS autopilot (`wingjepa/sim/`) that flies the
-  data-collection flights.
-- `archive/ultrastick/configs/data_calm.yaml`: 2,000 training flights of 30 s and 200 test flights of 120 s at 20 Hz, each with a
-  random aircraft (mass, inertia, aerodynamics, motor and CG varied by 3 to 30 %; extreme test aircraft beyond).
-- `wingjepa/models/`: causal TCN encoders for states and commands, GRU predictor, MLP head, and a physics head
-  (`physics.py`) that outputs aerodynamic coefficients and integrates Newton-Euler with RK4 from the measured state;
-  a port-Hamiltonian variant (tag only).
-- `scripts/train_a.py`: the recipes (direct, JEPA with SIGReg, frozen trunk + probe, fine-tuning: tag only), physics
-  in the loss, input-noise augmentation, and restartable training on Savio.
-- `scripts/eval_skyjepa.py`, `scripts/closed_loop.py`: the SkyJEPA metrics and the MPPI closed-loop test.
+One command is offset over the whole future, in the model and in a re-simulation of the same aircraft. The table gives
+the predicted effect after 0.5 s in % of the true one (100 is perfect), on extreme aircraft: elevator on pitch rate,
+throttle on airspeed.
 
-## How I checked it
+| Model | Elevator (%) | Throttle (%) | Kept in flight (%) |
+| --- | ---: | ---: | ---: |
+| MLP | 102 | 105 | 100 |
+| Predictive + MLP head | 98 | 91 | 92 |
+| JEPA + MLP head | 9 | 26 | 0 |
+| WingJEPA | 84 | 85 | 99 |
+| State-command head | 82 | 82 | 100 |
 
-- The simulator port is compared with the UMN Simulink reference trajectories ([`figures/validation/`](figures/validation/)).
-- Unit tests for the simulator, the encoders and the physics head (`python -m pytest -q`).
-- Three seeds for every recipe; the seed ranges are in the JSON files.
-- The closed-loop gains were tuned on A0 only, then kept fixed for all models; TECS is the reference.
+![Share of extreme aircraft kept in flight against the position error at 3 s and against the predicted command effect, for 36 model variants](figures/command_response.png)
 
-## Limitations in detail
+Over 36 variants (latent, head, training horizon, data, noise), the share of aircraft kept follows the smaller of the
+two responses (Spearman 0.88) and not the position error (-0.27). One exception predicts 64% of the effect and keeps no
+aircraft: its head reads the commands but not the state. The variants share pretrained networks, so they are not
+independent, and the Predictive + physics heads are not among them: their command response was not measured. The effect of
+the aileron is within 5% for the main models that fly; that of the rudder is overestimated, by 33% for the MLP and 70% for
+WingJEPA. Sources: [command_response.csv](../results/command_response.csv),
+[variants.csv](../results/variants.csv).
 
-- Simulation only, and the flights come from my autopilot, which shapes the states the models see.
-- The physics head is given the true mass and inertia; the MLP models get no aircraft parameters, so A0 is not a
-  clean control for it. The comparison with SkyJEPA's frozen physics probe, which gets the same parameters, is.
-- The states are fully observed, which removes most of what self-supervision could add.
-- Noise in the tests is white; the closed-loop TECS has no sensor filter.
-- Earlier experiments in another setting (2 s of history, aircraft parameters as input, turbulence) are in
-  [`results/README.md`](../results/README.md); there the physics gain disappears in turbulence.
+## PX4/Gazebo
 
-## Status
+The controller replaces the PX4 flight stack on a 120 s circuit (350 x 250 m) with climbs, descents and gusts. Gazebo is
+paused while MPPI plans. The heavy aircraft has +30% mass and +40% inertias. Each circuit was flown once per aircraft
+and controller, so small differences are not significant. The training simulator is a port of the equations Gazebo uses, so
+these flights test the sensors, the estimator and the integration more than unknown aerodynamics. The physics head is given
+the mass and inertia of the heavy aircraft; the other models are not.
 
-- [x] SkyJEPA's Table III on the fixed wing, 10 recipes, 3 seeds
-- [x] Closed-loop MPPI test with sensor noise
-- [ ] Physics head trained on noisy inputs (training on Savio)
-- [ ] Turbulence in the SkyJEPA setting, physics inside the latent predictor
+| Controller | Lateral, nominal (m) | Altitude, nominal (m) | Bank, nominal (deg) | Lateral, heavy (m) | Altitude, heavy (m) | Bank, heavy (deg) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PX4 | 4.0 | 12.4 | 7.6 | 4.1 | 12.5 | 7.7 |
+| MLP | 4.1 | 9.3 | 4.9 | 4.6 | 9.2 | 5.2 |
+| Predictive + MLP head | 4.0 | 9.0 | 5.1 | 4.8 | 8.7 | 5.2 |
+| JEPA + MLP head | lost at 4.0 s | | | lost at 4.9 s | | |
+| WingJEPA | 4.3 | 9.0 | 4.6 | 3.7 | 9.2 | 4.7 |
 
-## Reproduce
+PX4 follows its own guidance and limits, so it is a reference and not a like-for-like comparison; it also starts 6 m below
+the target. On a laptop CPU shared with other jobs, one planning step took about 1 s with WingJEPA and 0.13 s with the MLP,
+against a control period of 0.05 s: neither ran in real time during these flights. Sources: [px4_gazebo.csv](../results/px4_gazebo.csv),
+[flight logs](../results/px4_gazebo_logs/README.md). How to fly it: [sitl/](../sitl/README.md).
 
-The commands below are those of the tag `ultrastick-final` (`git checkout ultrastick-final`). On main, the same steps
-with the archived paths are in [`archive/ultrastick/README.txt`](../archive/ultrastick/README.txt).
+![PX4/Gazebo circuit from above and in altitude: WingJEPA, the MLP and PX4 fly the 120 s, JEPA + MLP head is lost at 4 s](figures/sitl_comparison.gif)
 
-Tested with Python 3.11 on Windows 10 (unit tests) and on Linux (training). Dependencies are not pinned.
+## Planning horizon
 
-```bash
-pip install -e ".[dev]"
-python -m pytest -q
-bash scripts/fetch_umn.sh                 # NASA tables of the UMN model, not redistributed here
-python scripts/plot_paper.py --runs results --out docs/figures/paper_fig2.pdf
-python scripts/plot_closed_loop.py --dir results/closed_loop --out docs/figures/closed_loop_noise.pdf
-```
+100 extreme aircraft fly through storm cells (local downbursts) with models retrained on storm flights. Altitude RMSE
+inside the cells (m):
 
-Data and training ran on Berkeley's Savio cluster (Slurm, one A40 GPU per run, 20 min for A0, about 6 h for the
-physics head), from the repository root ([`cluster/README.md`](../cluster/README.md)):
+| Model | 1 s | 2 s | 3 s | 5 s |
+| --- | ---: | ---: | ---: | ---: |
+| MLP | 7.7 | 7.8 | 7.7 | 8.4 |
+| WingJEPA | 8.6 | 9.2 | 10.2 | 17.7 |
 
-```bash
-sbatch --array=0-19 cluster/gen_data.sbatch configs/data_calm.yaml train 20
-sbatch --array=0-3  cluster/gen_data.sbatch configs/data_calm.yaml test_long 4
-S="--H 11 --channels 8,8,16 --dilations 1,2,4 --z-dim 24 --aircraft-input 0 --action-encoder 1 --T 20 --device cuda"
-sbatch cluster/train_a.sbatch a0 0 calm_sky $S
-sbatch cluster/train_a.sbatch c_direct 0 calm_sky_nul $S --prior data/data_v1/priors/nul.json
-python scripts/eval_skyjepa.py --data-dir data/data_calm --models runs/a0_calm_sky_s0 runs/c_direct_calm_sky_nul_s0
-python scripts/closed_loop.py --controllers tecs runs/c_direct_calm_sky_nul_s0 --lam 0.1 --w-du 0.5 --noise 0.5
-```
+Planning further ahead did not help. The models were trained on 1 s rollouts and MPPI was tuned at 1 s, which favours the
+short horizon: with MPPI retuned at each horizon (one seed), the errors at 5 s are 10.9 m for WingJEPA and 7.8 m for the
+MLP, against 8.5 and 7.8 m at 1 s. TECS has 10.0 m. Sources: [planning_horizon.csv](../results/planning_horizon.csv),
+[planning_horizon_retuned.csv](../results/planning_horizon_retuned.csv).
+
+The training horizon matters more: from 1-step to 20-step rollouts, the 3 s position error of the MLP on extreme
+aircraft goes from 5.1 to 2.9 m and that of the predictive latent from 15.5 to 3.6 m (an earlier set of runs,
+[tsweep.csv](../results/tsweep.csv), `scripts/plot_tsweep.py`).
+
+![One-step error and 3 s position error against the training rollout length](figures/tsweep.png)
+
+## Not tested
+
+Real flight, another airframe, repeated Gazebo flights, a physics head without latent, and errors on the mass and
+inertia that the physics head is given (the other models do not receive them).

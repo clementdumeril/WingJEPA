@@ -1,0 +1,39 @@
+newmtl charcoal
+Kd 0.137 0.137 0.137
+d 1.00
+newmtl darkgray
+Kd 0.318 0.318 0.318
+d 1.00
+newmtl darkslategray
+Kd 0.184 0.310 0.310
+d 1.00
+newmtl gray
+Kd 0.502 0.502 0.502
+d 1.00
+newmtl gray_glass
+Kd 0.502 0.502 0.502
+d 0.50
+newmtl grey_67
+Kd 0.667 0.667 0.667
+d 1.00
+newmtl grey_78
+Kd 0.776 0.776 0.776
+d 1.00
+newmtl grey_89
+Kd 0.886 0.886 0.886
+d 1.00
+newmtl prop
+Kd 0.175 0.175 0.175
+d 1.00
+newmtl red
+Kd 1.000 0.000 0.000
+d 1.00
+newmtl red_glass
+Kd 1.000 0.000 0.000
+d 0.50
+newmtl silver
+Kd 0.753 0.753 0.753
+d 1.00
+newmtl white
+Kd 1.000 1.000 1.000
+d 1.00

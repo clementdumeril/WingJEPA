@@ -1,116 +1,127 @@
-# WingJEPA: a learned world model of a fixed-wing drone, with physics inside
+# WingJEPA: learned world models that fly a fixed-wing drone
 
-![Model architecture: TCN state encoder and action encoder, GRU predictor, JEPA target branch used in training, and the MLP and physics readout heads](docs/figures/architecture.png)
+World models of about 11,000 parameters, trained on simulated flights and used by an MPPI controller. WingJEPA keeps
+**99% of the aircraft outside its training range** in flight for 60 s without fine-tuning, and flies PX4's
+`advanced_plane` in Gazebo. A plain MLP does as well (100%): what matters is how well a model predicts the effect of the
+commands.
 
-*Blue: the world-model trunk (encoder, action encoder, GRU predictor). Orange: the JEPA target, used only in training.
-Green and gray: the readout heads. In flight only the trunk and one head run, restarted from the last measurement.*
+[![tests](https://github.com/clementdumeril/WingJEPA/actions/workflows/ci.yml/badge.svg)](https://github.com/clementdumeril/WingJEPA/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 
-A small world model (TCN encoders, GRU predictor, about 11k parameters) that learns to predict how a simulated
-fixed-wing drone will fly from its recent states and the commands, so it can serve as a learned simulator.
-Independent project for *Physics-Inspired Machine Learning*, UC Berkeley, Fall 2026. Simulation only.
+![3D view of a small aircraft flown by WingJEPA around a rectangular circuit, with its trail, its altitude target and the gusts](docs/figures/sitl_circuit.gif)
 
-The project now runs the test suite of SkyJEPA (Rao et al., arXiv 2606.23444) on PX4's `advanced_plane`, the
-fixed-wing model of the PX4 Gazebo simulation: the recipes of their Table III, the same metrics, and a closed-loop
-test. First results below; the closed-loop runs are in progress on Savio.
+*WingJEPA on a 120 s circuit with five gusts in PX4/Gazebo SITL. Drawn from the flight log, not a Gazebo screenshot:
+aircraft 16 times its size, time-lapse x3 to x15. Gazebo waits for the planner at every step.*
 
-[Ultra Stick study (archived)](archive/ultrastick/README.txt) · [Implementation](docs/IMPLEMENTATION.md) · Related: [Fixed-Wing](https://github.com/clementdumeril/Fixed-Wing),
-[GeneticWing](https://github.com/clementdumeril/GeneticWing)
+Project for *Physics-Inspired Machine Learning*, UC Berkeley, Fall 2026. The question: can a JEPA latent, as in SkyJEPA,
+serve as the model of an aircraft in a controller, and does it do better than a plain MLP? I wrote the batched simulator,
+the autopilot that flies the training data, the models, the MPPI controller and the ROS 2 node that flies them in PX4. The
+airframe is PX4's. Everything here is simulated.
+
+## Results
+
+| Controller | Position error after 3 s, in-range / extreme aircraft | Predicted effect of the commands | Extreme aircraft kept in flight | PX4/Gazebo circuit, nominal aircraft, altitude RMSE |
+| --- | ---: | ---: | ---: | ---: |
+| Autopilot, no learning (TECS; PX4's own in Gazebo) | | | 100% | 12.4 m |
+| MLP | 1.9 / 2.9 m | 102% | 100% | 9.3 m |
+| Predictive + MLP head | 2.3 / 3.4 m | 90% | 92% | 9.0 m |
+| JEPA + MLP head | 4.9 / 5.7 m | 9% | 0% | lost at 4.0 s |
+| **WingJEPA** (JEPA + physics head) | 2.4 / 6.9 m | 83% | 99% | 9.0 m |
+
+*Means over 3 training seeds. "Extreme" aircraft have their mass, inertias, aerodynamics, motor, centre of gravity and
+servos all outside the training ranges. Effect of the commands: change predicted 0.5 s after an offset of the elevator (on
+pitch rate) or the throttle (on airspeed), in % of the true change; the smaller of the two. Gazebo: one flight each, so
+small differences mean nothing; the target altitude jumps by up to 35 m, which makes up most of the error, and PX4 follows
+its own guidance, so its 12.4 m is a reference and not a ranking. Sources: [results/](results/README.md).*
+
+- The physics head, which is given the true mass and inertia, turns a JEPA latent that cannot fly into a model that flies
+  unseen aircraft.
+- The JEPA latent was not necessary. The MLP, trained on 20-step rollouts, predicts better without noise and flies as well.
+  So does a head that reads only the state and the commands (100% kept).
+- With realistic sensor noise on in-range aircraft, WingJEPA has a lower error than the MLP (3.8 against 5.9 m), but an
+  MLP trained on noisy recordings does better still (2.4 m).
+
+![PX4/Gazebo circuit from above and in altitude: WingJEPA, the MLP and PX4 fly the 120 s, JEPA + MLP head is lost at 4 s](docs/figures/sitl_comparison.gif)
+
+Prediction error does not tell which model can fly. The predicted effect of the commands is a much better indicator, over
+36 variants of latent, head and training:
+
+![Share of extreme aircraft kept in flight against the position error at 3 s and against the predicted effect of the commands, for 36 model variants](docs/figures/command_response.png)
+
+Noise, turbulence, planning horizon and all the tables: [docs/RESULTS.md](docs/RESULTS.md).
 
 ## How it works
 
-- Simulator: `wingjepa/sim/advanced_plane.py`, a Python port of the `advanced_plane` as Gazebo flies it
-  (AdvancedLiftDrag with its post-stall blend, MulticopterMotorModel propeller, servos), checked against a C++
-  transliteration (`tools/compare_advanced_cpp/`).
-- Data: `configs/data_advanced.yaml`, SkyJEPA's volume: 20,000 training flights of 10 s and 400 test flights of 60 s
-  at 20 Hz, flown by a TECS autopilot, each on a random aircraft (mass, inertia, aerodynamics, motor, CG, servos);
-  half of the test flights use aircraft outside the training ranges. `data_advanced_turb.yaml` adds turbulence;
-  `data_advanced_upset.yaml` has 15 s flights, half of them starting in an upset (steep bank, nose high or low, slow
-  or fast) that the autopilot recovers from, in gusty air.
-- Model: causal TCN encoders read 0.55 s of history, a GRU rolls the latent state forward with the commands, and a
-  head turns it into the next state: an MLP, or a physics head that outputs aerodynamic coefficients and integrates
-  Newton-Euler with RK4.
-- Recipes (`scripts/train_a.py --mode`):
+![Architecture: state and command encoders, GRU predictor, JEPA target used in training, and the MLP and physics heads](docs/figures/architecture.png)
 
-| SkyJEPA, Table III | Here |
-| --- | --- |
-| Predictive | `a0 --T 1 --T-max 1` |
-| Predictive + physics regularization | `a0 --T 1 --T-max 1 --lambda-phys 1` |
-| Reconstruction + prober / physics prober | `a0`, then `c_jepa --trunk <a0 run>` |
-| JEPA + prober / physics prober | `jepa`, then `c_jepa --trunk <jepa run>` |
-| (extra) physics head trained end to end, plain MLP | `c_direct`, `mlp_direct` |
+- **Trunk (blue).** Encodes the last 0.5 s of states into a latent, then rolls it forward with the future commands.
+- **JEPA loss (orange), training only.** The predicted latent must match the encoding of the true future. The trunk is
+  then frozen and a head is trained on it.
+- **Heads.** The MLP head reads the state from the latent. The physics head reads the latent, the
+  state and the commands, outputs force and moment coefficients, and integrates the rigid-body equations.
+- **Control.** Every 50 ms, MPPI scores 512 command sequences of 1 s with the model and applies the first command.
 
-- Evaluation: `scripts/eval_skyjepa.py` (position, velocity and attitude error, compounding ratio, straightening,
-  observation noise) and `scripts/closed_loop.py` (MPPI with each model against the TECS autopilot).
-
-## First result: the training unroll matters more than the objective
-
-![One-step error and 3 s position error against the training unroll length T, for an MLP on states and for the latent model trained with a prediction loss or a JEPA loss](docs/figures/tsweep.png)
-
-*The 200 test flights on aircraft outside the training ranges, mean of 3 seeds (band: one standard deviation). Data in
-[results/tsweep.csv](results/tsweep.csv), figure from `scripts/plot_tsweep.py`.*
-
-Each model is trained on rollouts of T steps (`train_a.py --T t --T-max t`) and then predicts alone from the commands.
-
-- The one-step error barely moves with T (panel a). The rollout length does not make a better one-step predictor; it
-  teaches the model to stay stable on its own predictions: the error after 3 s drops from 15.5 m to 3.6 m for the
-  latent model, and from 5.1 m to 3.0 m for the MLP.
-- The latent model needs it far more than the MLP: at T = 1 both have the same one-step error, but the latent model is
-  three times worse after 3 s.
-- Prediction loss against JEPA loss, position error at 3 s:
-
-| | T = 1 | T = 20 |
-| --- | --- | --- |
-| prediction loss (`a0`) | 15.5 ± 0.2 m | 3.6 ± 0.3 m |
-| JEPA loss (`jepa`) | 9.2 ± 0.4 m | 5.8 ± 0.1 m |
-
-  The JEPA loss helps only with one-step training. As I read SkyJEPA (its eq. 4), its Predictive baseline is trained
-  on one step while its JEPA unrolls 20; if so, part of the gap it reports may come from the unroll rather than from
-  the objective.
-- The MLP on states is the best at every T (2.8 m at T = 40).
+The MLP baseline has no latent. Inputs, losses, data and controller: [docs/METHOD.md](docs/METHOD.md).
 
 ## Run it
 
-Python 3.11, tested on Windows 10 (unit tests) and Linux (training):
+The [pretrained models](pretrained/README.md) are in the repository. The examples run on a laptop CPU and save a figure in
+`runs/examples/`.
 
 ```bash
+git clone https://github.com/clementdumeril/WingJEPA && cd WingJEPA
 pip install -e ".[dev]"
-python -m pytest -q tests
-python scripts/generate_flights.py --config configs/data_advanced.yaml --set train --shard 0 --n-shards 20
-python scripts/check_dataset.py --dir data/data_advanced --set train --g 9.8
-S="--H 11 --channels 8,8,16 --dilations 1,2,4 --z-dim 24 --aircraft-input 0 --action-encoder 1 --T 20"
-P=configs/priors/advanced_plane_nul.json
-python scripts/train_a.py --data-dir data/data_advanced --out runs/jepa_adv_s0 --mode jepa $S
-python scripts/train_a.py --data-dir data/data_advanced --out runs/c_jepa_adv_s0 --mode c_jepa $S --prior $P \
-    --trunk runs/jepa_adv_s0
-python scripts/eval_skyjepa.py --data-dir data/data_advanced --models runs/jepa_adv_s0 runs/c_jepa_adv_s0
-python scripts/closed_loop.py --config configs/data_advanced.yaml --controllers tecs runs/c_jepa_adv_s0 \
-    --out runs/closed_loop/adv.json
+python examples/predict.py                  # 3 s predictions on an aircraft the models never saw, about 1 min
+python examples/fly.py                      # MPPI with the MLP, then TECS, on the same aircraft, about 2 min
+python examples/fly.py --model wingjepa     # several minutes, the physics head is slower
+python -m pytest -q
 ```
 
-On Savio: `cluster/gen_data.sbatch`, `cluster/train_a.sbatch` and `cluster/smoke_advanced.sbatch`, a quick check of
-every recipe ([cluster/README.md](cluster/README.md)). `scripts/idfds_to_npz.py` converts real PX4 flights (IDF-DS)
-to the same format.
+To train everything, on a Slurm cluster with GPUs ([cluster/README.md](cluster/README.md)):
 
-## The Ultra Stick study
+```bash
+bash cluster/setup_env.sh                                                   # Python environment
+bash cluster/smoke_test.sbatch                                              # every step on 12 short flights
+sbatch --array=0-19 cluster/gen_data.sbatch configs/data_advanced.yaml train 20         # 20,000 flights of 10 s
+sbatch --array=0-3  cluster/gen_data.sbatch configs/data_advanced.yaml test_long 4      # 400 flights of 60 s
+bash cluster/submit_models.sh                                               # once the data are ready: 6 models x 3 seeds
+```
 
-The first study flew a simulated Ultra Stick 120 (a port of the University of Minnesota 6-DoF model with NASA
-wind-tunnel tables). There, the physics head trained end to end predicted 5 s of flight within 5.8 m of position
-error, against 8.1 m for SkyJEPA's frozen physics probe and 14.3 m for the same network without physics.
-[Results](docs/RESULTS.md), [code and how to rerun it](archive/ultrastick/README.txt) (the tag `ultrastick-final`
-reproduces them).
+To fly the models in PX4 SITL and Gazebo: [sitl/README.md](sitl/README.md). The logs of the ten flights are in
+[results/px4_gazebo_logs/](results/px4_gazebo_logs/README.md).
+
+## Repository layout
+
+| Path | Content |
+| --- | --- |
+| `wingjepa/` | simulator, autopilot, wind and sensors (`sim`, `data`), models (`models`) |
+| `scripts/` | flight generation, training, evaluation, closed loop, figures (`render_*.py`, `plot_*.py`) |
+| `examples/`, `pretrained/` | quick start and the four trained models |
+| `sitl/` | ROS 2 node and planner for PX4/Gazebo |
+| `results/`, `docs/` | tables, flight logs, method and results |
+| `tests/`, `tools/` | test suite, check of the simulator against its C++ original |
 
 ## Limitations
 
-- Simulation only, and the flights come from my autopilot, which shapes the states the models see.
-- The physics head is given the true mass and inertia; the models without physics get no aircraft parameters.
-- States are fully observed and the test noise is white.
+- Simulation only, on one airframe. Each Gazebo circuit was flown once per aircraft and controller.
+- The training simulator is a port of the equations Gazebo uses, so the Gazebo flights test the sensors, the estimator and
+  the integration more than unknown aerodynamics.
+- In severe turbulence WingJEPA keeps 95% of 50 extreme aircraft with 13.4 m of altitude error; the MLP keeps 100% with
+  7.9 m.
+- Not real time: during the Gazebo flights, on a laptop CPU shared with other jobs, one 50 ms step took about 1 s to plan with
+  WingJEPA and 0.13 s with the MLP.
+- The physics head is given the true mass and inertia. The other models are not.
 
 ## Credits
 
-Aircraft model: PX4's `advanced_plane` (PX4 Gazebo models). Ultra Stick study: University of Minnesota UAV Research
-Group (UMNUAV_sim_v4, BSD) with NASA Langley wind-tunnel tables. Method from SkyJEPA (Rao et al., arXiv 2606.23444),
-which I reproduced without its code (I am not one of its authors); SIGReg from LeJEPA (Balestriero and LeCun, arXiv
-2511.08544). Full list in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
+- Method: SkyJEPA (Rao et al., [arXiv 2606.23444](https://arxiv.org/abs/2606.23444)), reimplemented without its code; I am
+  not one of its authors. SIGReg comes from LeJEPA (Balestriero and LeCun, [arXiv 2511.08544](https://arxiv.org/abs/2511.08544)).
+- Equations of the aerodynamics, propeller and servos translated from [gz-sim](https://github.com/gazebosim/gz-sim),
+  Apache-2.0 ([NOTICE](NOTICE)).
+- Aircraft: `advanced_plane` and its mesh from [PX4-gazebo-models](https://github.com/PX4/PX4-gazebo-models), BSD-3-Clause
+  ([assets/mesh](assets/mesh/README.md)).
+- The simulator of this repository came first. I then generalised it into
+  [wingbatch](https://github.com/clementdumeril/wingbatch), which reads the SDF model and flies N aircraft at once.
 
-Clément Dumeril, [clement.dumeril.net](https://clement.dumeril.net). MIT license ([LICENSE](LICENSE)); citation
-metadata in [CITATION.cff](CITATION.cff).
+Clément Dumeril, [clement.dumeril.net](https://clement.dumeril.net). MIT license, citation in [CITATION.cff](CITATION.cff).
